@@ -752,9 +752,11 @@ pub async fn refresh_crowd_at(
     write
 }
 
-/// The Pro gear list's own bounds (the site's contract): one `G` section of at most this many
-/// bytes.
-pub const GEAR_MAX_BYTES: usize = 131_072;
+/// The site sends one `G` section of at most this many bytes: a longer body is not its answer.
+pub const GEAR_MAX_BYTES: usize = 23_000;
+/// The addon refuses a `foreverString` longer than this (`GC.ImportString.FOREVER_MAX_LEN`, Lua's
+/// `#`, so bytes), and then loses every price, not just the gear list.
+pub const FOREVER_STRING_MAX_BYTES: usize = 2_000_000;
 /// A kept gear list goes on being written through a site that cannot be reached, answers 5xx or
 /// rate-limits (429) for at most this long since the site last sent it or confirmed it with a 304.
 pub const GEAR_KEEP_SECS: i64 = 24 * 3600;
@@ -1273,7 +1275,16 @@ pub async fn sync_forever_at_root(
             }
         };
         let forever_string = crowd.as_ref().map(|(body, _)| match &gear {
-            Some(g) => format!("{body};{g}"),
+            Some(g) if body.len() + 1 + g.len() <= FOREVER_STRING_MAX_BYTES => format!("{body};{g}"),
+            Some(g) => {
+                logger.error(&format!(
+                    "forever gear {}: not written, {} + 1 + {} bytes is over the addon's {FOREVER_STRING_MAX_BYTES}",
+                    market.as_deref().unwrap_or(""),
+                    body.len(),
+                    g.len()
+                ));
+                body.clone()
+            }
             None => body.clone(),
         });
         // A scan the game named no realm in, filed by its server: the market's own prices name
@@ -2506,7 +2517,9 @@ pub(crate) mod tests {
         format!("GCF1;{slug};3;Classic Beta PvE 2;Horde;{};I:1=2=2===3=1=0", NOW_MARKET - 60)
     }
     fn crowd_found(slug: &str) -> String {
-        let body = crowd_body(slug);
+        crowd_answer(&crowd_body(slug))
+    }
+    fn crowd_answer(body: &str) -> String {
         format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
     }
     fn horde_fold(at: i64, faction: &str) -> String {
@@ -2792,6 +2805,37 @@ pub(crate) mod tests {
         let inner = GEAR_BODY.replacen(',', "\n,", 1);
         fresh.tick(vec![(SCAN, scan_accepted()), (CROWD, crowd_found("us-x-horde")), (GEAR, gear_found(&inner))]).await;
         assert_eq!(fresh.app_data(), paired_app_data(Some(&crowd), NOW_MARKET));
+    }
+
+    /// Everyone's prices for `slug`, padded with a section the addon skips to exactly `len` bytes.
+    fn crowd_of_length(slug: &str, len: usize) -> String {
+        let head = format!("{};X:", crowd_body(slug));
+        format!("{head}{}", "x".repeat(len - head.len()))
+    }
+
+    #[tokio::test]
+    async fn the_gear_list_goes_only_while_the_whole_string_stays_within_the_addons_limit() {
+        // Exactly at the limit: written with the list.
+        let at = crowd_of_length("us-x-horde", FOREVER_STRING_MAX_BYTES - 1 - GEAR_BODY.len());
+        let m = Market::new("gear-cap-at", &horde_fold(1_790_464_249, "Horde"), "tok");
+        m.tick(vec![(SCAN, scan_accepted()), (CROWD, crowd_answer(&at)), (GEAR, gear_found(GEAR_BODY))]).await;
+        let written = format!("{at};{GEAR_BODY}");
+        assert_eq!(written.len(), FOREVER_STRING_MAX_BYTES);
+        assert!(m.app_data() == paired_app_data(Some(&written), NOW_MARKET), "the list is missing at the limit");
+
+        // One byte over: the addon would refuse every price, so everyone's prices go alone.
+        let over = crowd_of_length("us-x-horde", FOREVER_STRING_MAX_BYTES - GEAR_BODY.len());
+        let m = Market::new("gear-cap-over", &horde_fold(1_790_464_249, "Horde"), "tok");
+        m.tick(vec![(SCAN, scan_accepted()), (CROWD, crowd_answer(&over)), (GEAR, gear_found(GEAR_BODY))]).await;
+        assert!(m.app_data() == paired_app_data(Some(&over), NOW_MARKET), "the crowd body is not written alone one byte over");
+        let log = std::fs::read_to_string(m.root.join("logs").join(crate::logging::LOG_FILE_NAME)).unwrap();
+        let said = format!(
+            "forever gear us-x-horde: not written, {} + 1 + {} bytes is over the addon's {FOREVER_STRING_MAX_BYTES}",
+            over.len(),
+            GEAR_BODY.len()
+        );
+        assert!(log.contains(&said), "{log}");
+        assert!(!log.contains(GEAR_BODY), "lengths only, never the list");
     }
 
     #[tokio::test]
