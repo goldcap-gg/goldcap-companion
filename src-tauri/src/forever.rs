@@ -755,8 +755,8 @@ pub async fn refresh_crowd_at(
 /// The Pro gear list's own bounds (the site's contract): one `G` section of at most this many
 /// bytes.
 pub const GEAR_MAX_BYTES: usize = 131_072;
-/// A kept gear list goes on being written through a site that cannot be reached or answers 5xx
-/// for at most this long since the site last sent it or confirmed it with a 304.
+/// A kept gear list goes on being written through a site that cannot be reached, answers 5xx or
+/// rate-limits (429) for at most this long since the site last sent it or confirmed it with a 304.
 pub const GEAR_KEEP_SECS: i64 = 24 * 3600;
 
 /// One install's last good gear list, for the life of the process. Only ever reused for the same
@@ -784,8 +784,8 @@ fn is_gear_token(t: &str, widths: &[usize]) -> bool {
 
 /// The site's `G` section exactly: `G:<buyPct>=<postPct>=<holdDays>[,<id>=<usual>=<buy>=<post>]*`,
 /// in whole copper, at most GEAR_MAX_BYTES, and no quote, backslash or control character. Nothing
-/// is trimmed: a trailing newline, comma or `;` fails like any other stray byte. The error says
-/// why, never what the body held.
+/// is trimmed here (`refresh_gear_at` drops trailing ASCII whitespace first): a newline, comma or
+/// `;` fails like any other stray byte. The error says why, never what the body held.
 pub fn check_gear(body: &str) -> Result<(), String> {
     if body.len() > GEAR_MAX_BYTES {
         return Err(format!("{} bytes, over the {GEAR_MAX_BYTES} byte cap", body.len()));
@@ -814,9 +814,10 @@ pub fn kept_gear_store() -> &'static std::sync::Mutex<std::collections::HashMap<
 
 /// One install's Pro gear list: revalidate or fetch `GET {base}/v1/companion/forever-gear?market=`
 /// under the token, keep the last good body, and hand back the `G` section to write after the
-/// crowd body, or None. 401, 403, 404, any other answer the contract does not keep through and a
-/// body that fails `check_gear` forget the kept list; a site that cannot be reached or answers 5xx
-/// keeps it for GEAR_KEEP_SECS. Never an error: a failure is a log line.
+/// crowd body, or None. 401, 403, 404, any other 4xx but 429 and a body that fails `check_gear`
+/// (after trailing ASCII whitespace is dropped) forget the kept list; a site that cannot be
+/// reached, answers 5xx or rate-limits keeps it for GEAR_KEEP_SECS. Never an error: a failure is a
+/// log line.
 #[allow(clippy::too_many_arguments)]
 pub async fn refresh_gear_at(
     client: &reqwest::Client,
@@ -840,16 +841,21 @@ pub async fn refresh_gear_at(
         .bearer_auth(token);
     let fetched = crate::region::fetch_capped(request, crate::sync::CLIENT_TIMEOUT, etag.as_deref()).await;
     let kept = match fetched {
-        Ok(crate::region::Fetched::Fresh { body, etag }) => match check_gear(&body) {
-            Ok(()) => {
-                logger.info(&format!("forever gear {slug}: {} items", body.matches(',').count()));
-                Some(KeptGear { slug: slug.to_string(), token: token.to_string(), body, etag, fetched_at: now })
+        Ok(crate::region::Fetched::Fresh { body, etag }) => {
+            // A hop on the way may end the body with a line break: trailing ASCII whitespace goes,
+            // whitespace anywhere else still fails the check.
+            let body = body.trim_end_matches(|c: char| c.is_ascii_whitespace());
+            match check_gear(body) {
+                Ok(()) => {
+                    logger.info(&format!("forever gear {slug}: {} items", body.matches(',').count()));
+                    Some(KeptGear { slug: slug.to_string(), token: token.to_string(), body: body.to_string(), etag, fetched_at: now })
+                }
+                Err(e) => {
+                    logger.error(&format!("forever gear {slug}: not written ({e})"));
+                    None
+                }
             }
-            Err(e) => {
-                logger.error(&format!("forever gear {slug}: not written ({e})"));
-                None
-            }
-        },
+        }
         Ok(crate::region::Fetched::NotModified) => match previous {
             Some(k) => Some(KeptGear { fetched_at: now, ..k }),
             None => {
@@ -871,7 +877,8 @@ pub async fn refresh_gear_at(
                 logger.info(&format!("forever gear {slug}: no list for this market (404)"));
                 None
             }
-            Some(code) if code < 500 => {
+            // A rate limit is an outage: it must not cost a Pro player the list.
+            Some(code) if code < 500 && code != 429 => {
                 logger.error(&format!("forever gear {slug}: not written (status {code})"));
                 None
             }
@@ -2054,8 +2061,12 @@ pub(crate) mod tests {
         let down = refresh_gear_at(&client, "http://127.0.0.1:9", &store, "/wow/_forever_", "m", "tok", &logger, t0 + GEAR_KEEP_SECS - 60).await;
         assert_eq!(down.as_deref(), Some(GEAR_BODY));
         let (base, _seen) = serve_once(answer("502 Bad Gateway", "<html>"));
-        let unwell = refresh_gear_at(&client, &base, &store, "/wow/_forever_", "m", "tok", &logger, t0 + GEAR_KEEP_SECS).await;
+        let unwell = refresh_gear_at(&client, &base, &store, "/wow/_forever_", "m", "tok", &logger, t0 + GEAR_KEEP_SECS - 30).await;
         assert_eq!(unwell.as_deref(), Some(GEAR_BODY));
+        // A rate limit is an outage too: it does not cost a Pro player the list.
+        let (base, _seen) = serve_once(answer("429 Too Many Requests", r#"{"error":"rate_limited"}"#));
+        let limited = refresh_gear_at(&client, &base, &store, "/wow/_forever_", "m", "tok", &logger, t0 + GEAR_KEEP_SECS).await;
+        assert_eq!(limited.as_deref(), Some(GEAR_BODY));
 
         // A second past the day: dropped, and not kept for later either.
         let late = refresh_gear_at(&client, "http://127.0.0.1:9", &store, "/wow/_forever_", "m", "tok", &logger, t0 + GEAR_KEEP_SECS + 1).await;
@@ -2071,9 +2082,9 @@ pub(crate) mod tests {
             answer("401 Unauthorized", r#"{"error":"unauthorized"}"#),
             answer("403 Forbidden", r#"{"error":"not_pro"}"#),
             answer("404 Not Found", r#"{"error":"no_data"}"#),
-            answer("429 Too Many Requests", r#"{"error":"rate_limited"}"#),
             answer("400 Bad Request", r#"{"error":"bad_request"}"#),
             gear_answer("G:70=95=3,2589=7000=4900", "W/\"gcg-m-2\""),
+            gear_answer("G:70=95=3,2589=7000=4900=6650 \n,4306=15000=10500=14250", "W/\"gcg-m-2\""),
             NOT_MODIFIED.to_string(),
         ];
         for refusal in cases {
@@ -2716,6 +2727,10 @@ pub(crate) mod tests {
         // A market that passes with nothing to buy today: the bare rule goes on the end the same way.
         m.tick(vec![(CROWD, crowd_found("us-x-horde")), (GEAR, gear_found("G:70=95=5"))]).await;
         assert_eq!(m.app_data(), paired_app_data(Some(&format!("{crowd};G:70=95=5")), NOW_MARKET));
+
+        // A line break a proxy put at the end is dropped, not the list.
+        m.tick(vec![(CROWD, crowd_found("us-x-horde")), (GEAR, gear_found(&format!("{GEAR_BODY}\r\n \n")))]).await;
+        assert_eq!(m.app_data(), paired_app_data(Some(&format!("{crowd};{GEAR_BODY}")), NOW_MARKET));
     }
 
     #[tokio::test]
@@ -2748,8 +2763,12 @@ pub(crate) mod tests {
         let (_, seen) = m.tick_at(within, vec![(CROWD, crowd_found("us-x-horde")), (GEAR, String::new())]).await;
         assert_eq!(gear_asked(&seen).len(), 1, "{seen:?}");
         assert_eq!(m.app_data(), paired_app_data(Some(&format!("{crowd};{GEAR_BODY}")), within));
+        let unwell = NOW_MARKET + GEAR_KEEP_SECS - 30;
+        m.tick_at(unwell, vec![(CROWD, crowd_found("us-x-horde")), (GEAR, answer("500 Internal Server Error", "{}"))]).await;
+        assert_eq!(m.app_data(), paired_app_data(Some(&format!("{crowd};{GEAR_BODY}")), unwell));
+        // A rate limit the same: the list stays.
         let edge = NOW_MARKET + GEAR_KEEP_SECS;
-        m.tick_at(edge, vec![(CROWD, crowd_found("us-x-horde")), (GEAR, answer("500 Internal Server Error", "{}"))]).await;
+        m.tick_at(edge, vec![(CROWD, crowd_found("us-x-horde")), (GEAR, answer("429 Too Many Requests", r#"{"error":"rate_limited"}"#))]).await;
         assert_eq!(m.app_data(), paired_app_data(Some(&format!("{crowd};{GEAR_BODY}")), edge));
 
         // Past the day: everyone's prices alone.
@@ -2767,9 +2786,11 @@ pub(crate) mod tests {
         m.tick(vec![(CROWD, crowd_found("us-x-horde")), (GEAR, String::new())]).await;
         assert_eq!(m.app_data(), paired_app_data(Some(&crowd), NOW_MARKET), "the old list is not kept either");
 
-        // The first body is already bad: nothing is written from it.
+        // The first body is already bad (a line break inside it, not at the end): nothing is
+        // written from it.
         let fresh = Market::new("gear-bad-first", &horde_fold(1_790_464_249, "Horde"), "tok");
-        fresh.tick(vec![(SCAN, scan_accepted()), (CROWD, crowd_found("us-x-horde")), (GEAR, gear_found(&format!("{GEAR_BODY}\n")))]).await;
+        let inner = GEAR_BODY.replacen(',', "\n,", 1);
+        fresh.tick(vec![(SCAN, scan_accepted()), (CROWD, crowd_found("us-x-horde")), (GEAR, gear_found(&inner))]).await;
         assert_eq!(fresh.app_data(), paired_app_data(Some(&crowd), NOW_MARKET));
     }
 
@@ -2829,6 +2850,55 @@ pub(crate) mod tests {
         let (body, summary) = crowd.expect("GCF1 back from the stand — did you run forever:aggregate?");
         assert!(body.starts_with("GCF1;us-beta-classic-beta-pve-2-horde;90;Classic Beta PvE 2;Horde;"));
         assert!(summary.items > 1000);
+    }
+
+    /// Run by hand against the local stand, never in CI, from `src-tauri`:
+    ///   GOLDCAP_E2E_API=http://localhost:8092 GOLDCAP_E2E_TOKEN=<a companion token of a Pro account> \
+    ///     GOLDCAP_E2E_MARKET=eu-camwow-eu5-realm-7-pve-horde \
+    ///     cargo test --locked -- --ignored forever_gear_e2e
+    /// `GOLDCAP_E2E_MARKET` may be left out (that market is the default). The stand's addon-data for
+    /// the market must be under 72 hours old, and its gear list must pass for that market.
+    /// One real Forever tick (`sync_forever_at`, the app's entry point with the base passed in) over
+    /// a temp WoW folder: `forever_root_path` points there and there is no retail path, so nothing
+    /// is written into the real WoW folder. Its one install holds a passport and nothing else, and
+    /// its `forever.json` names the market as an accepted scan would, so no scan or other upload
+    /// reaches the stand: the tick only reads addon-data, forever-gear and the lists.
+    #[tokio::test]
+    #[ignore]
+    async fn forever_gear_e2e_against_the_local_stand() {
+        let base = std::env::var("GOLDCAP_E2E_API").expect("GOLDCAP_E2E_API");
+        let token = std::env::var("GOLDCAP_E2E_TOKEN").expect("GOLDCAP_E2E_TOKEN");
+        let market = std::env::var("GOLDCAP_E2E_MARKET").unwrap_or_else(|_| "eu-camwow-eu5-realm-7-pve-horde".into());
+        let root = machine("gear-e2e");
+        put(&root, "_forever_", r#"GoldCapDB = { client = { interface = 16001, build = "1.60.1.71037", regionId = 3 } }"#);
+        let install = root.join("_forever_");
+        let state_path = root.join("state").join(STATE_FILE_NAME);
+        let mut seeded = ForeverState::default();
+        seeded.installs.entry(install.to_string_lossy().into_owned()).or_default().market = Some(market.clone());
+        seeded.save_to(&state_path).unwrap();
+        let config = crate::config::Config {
+            forever_root_path: root.to_string_lossy().into_owned(),
+            companion_token: token,
+            ..crate::config::Config::default()
+        };
+        let logs = root.join("logs");
+        let logger = crate::logging::Logger::new(&logs).unwrap();
+        let store = std::sync::Mutex::new(std::collections::HashMap::new());
+        sync_forever_at(&crate::sync::build_client(), &base, &config, &logger, &state_path, &store, crate::luafile::now_unix()).await;
+
+        let log = std::fs::read_to_string(logs.join(crate::logging::LOG_FILE_NAME)).unwrap_or_default();
+        let lua = std::fs::read_to_string(install.join("Interface/AddOns/GoldCap_AppData").join(crate::luafile::LUA_FILE_NAME)).unwrap();
+        let forever = lua
+            .split("foreverString = '")
+            .nth(1)
+            .and_then(|rest| rest.split("', ").next())
+            .unwrap_or_else(|| panic!("no foreverString: does the stand have addon-data under 72 hours old for {market}?\n{lua}\n{log}"));
+        assert!(forever.starts_with(&format!("GCF1;{market};")), "another market's prices: {:.120}", forever);
+        let last = forever.rsplit(';').next().unwrap_or_default();
+        assert!(last.starts_with("G:"), "no gear list last: is the token's account Pro, and does the list pass for {market}?\n{log}");
+        let said = format!("forever gear {market}: ");
+        assert!(log.lines().any(|l| l.contains(&said) && l.ends_with(" items")), "{log}");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
