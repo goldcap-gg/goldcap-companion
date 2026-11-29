@@ -4,6 +4,12 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.28.0 (unreleased)
+
+- WoW: Forever: paired with a Pro account, the Companion now brings goldcap.gg's Blue and
+  purple gear list for your auction house into the GoldCap addon, next to every player's
+  prices. Needs the matching addon release. Without Pro nothing changes.
+
 ## 1.27.0 (2026-11-26)
 
 - Retail: the Companion no longer assumes EU. It takes your region from the game's own
