@@ -156,16 +156,40 @@ export function regionHintLine(hint, region) {
 
 // ---------- the WoW: Forever plate ----------
 
-// The Forever plate's subtitle: realm · faction, or nothing before the first accepted scan has
-// named one.
+const REGIONS = ["us", "eu", "kr", "tw", "cn"];
+const RULESET_NAMES = { normal: "Normal", pvp: "PvP", rp: "RP", rppvp: "RP-PvP" };
+
+// The server type a realm's name states in whole words, or null: the same rule as goldcap.gg's
+// rulesetFromRealmName, so the window names a market the way the site does.
+export function foreverRuleset(realm) {
+  const found = new Set();
+  for (const word of String(realm ?? "").toLowerCase().split(/[^a-z0-9]+/)) {
+    if (word === "pve" || word === "normal") found.add("normal");
+    else if (word === "pvp") found.add("pvp");
+    else if (word === "rp") found.add("rp");
+    else if (word === "rppvp" || word === "pvprp") found.add("rppvp");
+  }
+  if (found.size === 2 && found.has("rp") && found.has("pvp")) return "rppvp";
+  return found.size === 1 ? [...found][0] : null;
+}
+
+// The Forever plate's subtitle: region · server type · faction ("EU · Normal · Horde"), the way
+// goldcap.gg names a market. WoW: Forever has no realms to choose: the name the game reports
+// ("CAMWOW EU5 Realm 7 PvE") is a technical one, shown only when it states no server type.
+// Nothing before the first accepted scan has named a market.
 export function foreverMarketLine(g) {
-  return [g.realm, g.faction].filter(Boolean).join(" · ");
+  if (!g.realm && !g.faction) return "";
+  const parts = String(g.market ?? "").toLowerCase().split("-");
+  const region = REGIONS.includes(parts[0]) ? parts[0].toUpperCase() : "";
+  const beta = parts[1] === "beta" || /\bbeta\b/i.test(g.realm ?? "");
+  const type = beta ? "Beta" : RULESET_NAMES[foreverRuleset(g.realm)] ?? g.realm;
+  return [region, type, g.faction].filter(Boolean).join(" · ");
 }
 
 // The region a market's key starts with ("eu-..."), for links to its pages on goldcap.gg.
 export function foreverRegion(g) {
   const first = String(g.market ?? "").split("-")[0].toLowerCase();
-  return ["us", "eu", "kr", "tw", "cn"].includes(first) ? first : "eu";
+  return REGIONS.includes(first) ? first : "eu";
 }
 
 // The scan row: what became of the newest scan.
@@ -230,7 +254,7 @@ export function foreverImpactLines(g) {
   const i = g.impact;
   if (!i) return null;
   // A scan the game named no realm in, before goldcap.gg's prices for it named one.
-  const market = i.realm ? foreverMarketLine(i) : "your realm";
+  const market = i.realm ? foreverMarketLine({ ...i, market: g.market }) : "your market";
   if (i.updated === 0) return { big: "", label: "", sub: `Your last scan updated no prices on ${market}.` };
   if (i.first) {
     return { big: "", label: "", sub: `You opened ${market}: its first ${groupDigits(i.updated)} prices are yours.` };

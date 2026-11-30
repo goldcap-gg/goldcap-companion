@@ -556,10 +556,10 @@ const foreverAddon = (over) =>
   addon41({ dir: "C:\\Program Files (x86)\\World of Warcraft\\_forever_\\Interface\\AddOns", folder: "_forever_", game: "forever", ...over });
 const thunderfury = (over) => ({
   folder: "_forever_", game: "forever",
-  market: "eu-thunderfury-horde", realm: "Thunderfury", faction: "Horde",
+  market: "eu-camwow-eu5-realm-7-pve-horde", realm: "CAMWOW EU5 Realm 7 PvE", faction: "Horde",
   lastScanAt: NOW - 760, lastSentAt: NOW - 720, sentItems: 2310,
   crowdItems: 1974, crowdTs: NOW - 600, crowdWrittenAt: NOW - 60,
-  impact: { at: NOW - 760, sentAt: NOW - 720, updated: 412, onlyYours: 38, first: false, realm: "Thunderfury", faction: "Horde" },
+  impact: { at: NOW - 760, sentAt: NOW - 720, updated: 412, onlyYours: 38, first: false, realm: "CAMWOW EU5 Realm 7 PvE", faction: "Horde" },
   gear: { state: "pro", items: 37, writtenAt: NOW - 120, fetchedAt: NOW - 120 },
   ...over,
 });

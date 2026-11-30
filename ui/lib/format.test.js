@@ -16,6 +16,7 @@ import {
   foreverReloadLine,
   gearLine,
   foreverMarketLine,
+  foreverRuleset,
   foreverImpactLines,
   foreverPairLine,
   foreverNextStep,
@@ -84,15 +85,39 @@ test("formatPairCode drops junk and caps the length", () => {
   assert.equal(formatPairCode("ab cd!12 34xyz"), "ABCD-1234");
 });
 
-test("foreverMarketLine joins realm and faction, or says nothing yet", () => {
-  assert.equal(foreverMarketLine({ realm: "Classic Beta PvE 2", faction: "Horde" }), "Classic Beta PvE 2 · Horde");
-  assert.equal(foreverMarketLine({ realm: "Classic Beta PvE 2" }), "Classic Beta PvE 2");
+test("foreverMarketLine names a market the way goldcap.gg does: region, server type, faction", () => {
+  const live = { market: "eu-camwow-eu5-realm-7-pve-horde", realm: "CAMWOW EU5 Realm 7 PvE", faction: "Horde" };
+  assert.equal(foreverMarketLine(live), "EU · Normal · Horde");
+  assert.equal(foreverMarketLine({ ...live, market: "us-camwow-us2-realm-11-rp-alliance", realm: "CAMWOW US2 Realm 11 RP", faction: "Alliance" }), "US · RP · Alliance");
+  assert.equal(foreverMarketLine({ market: "us-beta-classic-beta-pve-2-horde", realm: "Classic Beta PvE 2", faction: "Horde" }), "US · Beta · Horde");
+  assert.equal(foreverMarketLine({ realm: "Classic Beta PvE 2", faction: "Horde" }), "Beta · Horde");
+  assert.equal(foreverMarketLine({ realm: "CAMWOW EU5 Realm 7 PvE" }), "Normal");
   assert.equal(foreverMarketLine({}), "");
+});
+
+test("foreverMarketLine keeps the game's name only when it states no server type", () => {
+  assert.equal(foreverMarketLine({ market: "eu-thunderfury-horde", realm: "Thunderfury", faction: "Horde" }), "EU · Thunderfury · Horde");
+  assert.equal(foreverMarketLine({ market: "xx-odd", realm: "Thunderfury", faction: "Horde" }), "Thunderfury · Horde");
+});
+
+test("foreverRuleset reads whole words only, like the site", () => {
+  const cases = [
+    ["CAMWOW EU5 Realm 7 PvE", "normal"], ["Whitemane Normal", "normal"], ["Firemaw (PvP)", "pvp"],
+    ["Thunderstrike rp 3", "rp"], ["Thunderstrike RP-PvP", "rppvp"], ["Thunderstrike RPPvP", "rppvp"],
+    ["Thunderstrike PvP-RP", "rppvp"], ["Thunderstrike RP PvE", null], ["PvE PvP", null],
+    ["Normality", null], ["Pvpland", null], ["", null], [undefined, null],
+  ];
+  for (const [name, want] of cases) assert.equal(foreverRuleset(name), want, String(name));
 });
 
 const impact = (over) => ({
   at: 1790464249, sentAt: 1790464300, updated: 412, onlyYours: 38, first: false,
   realm: "Classic Beta PvE 2", faction: "Alliance", ...over,
+});
+
+test("foreverImpactLines names the market with its region when the install has one", () => {
+  const g = { market: "eu-camwow-eu5-realm-7-pve-horde", impact: impact({ realm: "CAMWOW EU5 Realm 7 PvE", faction: "Horde" }) };
+  assert.equal(foreverImpactLines(g).label, "prices updated on EU · Normal · Horde");
 });
 
 test("foreverImpactLines is null without an impact, so the card shows nothing new", () => {
@@ -103,7 +128,7 @@ test("foreverImpactLines is null without an impact, so the card shows nothing ne
 test("foreverImpactLines: prices updated, with how many nobody else had", () => {
   assert.deepEqual(foreverImpactLines({ impact: impact() }), {
     big: "412",
-    label: "prices updated on Classic Beta PvE 2 · Alliance",
+    label: "prices updated on Beta · Alliance",
     sub: "38 of them nobody else had in the last 24 hours.",
   });
 });
@@ -111,7 +136,7 @@ test("foreverImpactLines: prices updated, with how many nobody else had", () => 
 test("foreverImpactLines: nobody-else count is left out when it is zero", () => {
   assert.deepEqual(foreverImpactLines({ impact: impact({ onlyYours: 0 }) }), {
     big: "412",
-    label: "prices updated on Classic Beta PvE 2 · Alliance",
+    label: "prices updated on Beta · Alliance",
     sub: "",
   });
 });
@@ -120,24 +145,24 @@ test("foreverImpactLines: the first scan on a market says the player opened it",
   assert.deepEqual(foreverImpactLines({ impact: impact({ first: true, updated: 2210, onlyYours: 2210, faction: "Horde" }) }), {
     big: "",
     label: "",
-    sub: "You opened Classic Beta PvE 2 · Horde: its first 2\u2009210 prices are yours.",
+    sub: "You opened Beta · Horde: its first 2\u2009210 prices are yours.",
   });
 });
 
 test("foreverImpactLines: a scan that updated nothing says so, even on an opened market", () => {
-  const sub = "Your last scan updated no prices on Classic Beta PvE 2 · Alliance.";
+  const sub = "Your last scan updated no prices on Beta · Alliance.";
   assert.deepEqual(foreverImpactLines({ impact: impact({ updated: 0, onlyYours: 0 }) }), { big: "", label: "", sub });
   assert.deepEqual(foreverImpactLines({ impact: impact({ updated: 0, onlyYours: 0, first: true }) }), { big: "", label: "", sub });
 });
 
-test("foreverImpactLines: a scan whose realm nobody named yet says 'your realm'", () => {
-  assert.equal(foreverImpactLines({ impact: impact({ realm: "", faction: "Horde" }) }).label, "prices updated on your realm");
+test("foreverImpactLines: a scan whose market nobody named yet says 'your market'", () => {
+  assert.equal(foreverImpactLines({ impact: impact({ realm: "", faction: "Horde" }) }).label, "prices updated on your market");
 });
 
-test("foreverImpactLines groups digits and names a market without a faction by its realm alone", () => {
+test("foreverImpactLines groups digits and names a market without a faction by its server type alone", () => {
   const lines = foreverImpactLines({ impact: impact({ updated: 12345, onlyYours: 1200, faction: null }) });
   assert.equal(lines.big, "12\u2009345");
-  assert.equal(lines.label, "prices updated on Classic Beta PvE 2");
+  assert.equal(lines.label, "prices updated on Beta");
   assert.equal(lines.sub, "1\u2009200 of them nobody else had in the last 24 hours.");
   assert.equal(foreverImpactLines({ impact: impact({ updated: 1, onlyYours: 1, faction: undefined }) }).big, "1");
 });
