@@ -15,8 +15,19 @@ use tokio::sync::{mpsc, watch};
 
 const IMPORT_STRING_URL: &str = "https://api.goldcap.gg/v1/addon/import-string";
 
+/// What a Retail tick cannot start without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// No Retail folder is set.
+    Folder,
+    /// No realm: none is pinned, and in auto mode the game has no realm folder to follow (or the
+    /// one it names could not be resolved).
+    Realm,
+}
+
 #[derive(Debug)]
 pub enum SyncError {
+    NotSetUp(Missing),
     Request(String),
     BadStatus(u16),
     InvalidBody,
@@ -26,21 +37,28 @@ pub enum SyncError {
 impl fmt::Display for SyncError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SyncError::Request(msg) => write!(f, "request failed: {msg}"),
-            SyncError::BadStatus(code) => write!(f, "unexpected status {code}"),
-            SyncError::InvalidBody => write!(f, "response was not a GCS1 import string"),
-            SyncError::Write(msg) => write!(f, "failed to write addon files: {msg}"),
+            SyncError::NotSetUp(Missing::Folder) => write!(f, "no Retail folder is set"),
+            SyncError::NotSetUp(Missing::Realm) => write!(f, "no realm to fetch"),
+            SyncError::Request(msg) => write!(f, "{msg}"),
+            SyncError::BadStatus(code) => write!(f, "goldcap.gg answered {code}"),
+            SyncError::InvalidBody => write!(f, "goldcap.gg sent something that is not a price list"),
+            SyncError::Write(msg) => write!(f, "could not write the addon's price file: {msg}"),
         }
     }
 }
 
-/// Which leg of the pipeline a `SyncError` belongs to — the Status screen
-/// attributes a broken tick to exactly one of its three stage rows, and a
-/// write failure and a fetch failure are different rows.
+/// Which leg of the pipeline a `SyncError` belongs to, and why: the Status screen
+/// attributes a broken tick to exactly one of its three stage rows, a write failure and a
+/// fetch failure are different rows, and the words for a site that cannot be reached differ
+/// from the words for one that answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncErrorStage {
-    /// The problem was reaching goldcap.gg: the request itself, its status
-    /// code, or a body that was not a GCS1 import string.
+    /// The tick never asked goldcap.gg: this is missing.
+    Setup(Missing),
+    /// goldcap.gg could not be reached, or answered 5xx or 429.
+    Unreachable,
+    /// goldcap.gg answered, but not with prices: a 404 (no such realm, no data yet), another
+    /// 4xx, or a body that was not a GCS1 import string.
     Prices,
     /// The fetch succeeded; writing the result into the addon folder failed.
     Addon,
@@ -53,16 +71,17 @@ impl SyncError {
         match self {
             SyncError::Request(_) => true,
             SyncError::BadStatus(code) => *code >= 500 || *code == 429,
-            SyncError::InvalidBody | SyncError::Write(_) => false,
+            SyncError::NotSetUp(_) | SyncError::InvalidBody | SyncError::Write(_) => false,
         }
     }
 
     pub fn stage(&self) -> SyncErrorStage {
         match self {
+            SyncError::NotSetUp(missing) => SyncErrorStage::Setup(*missing),
             SyncError::Write(_) => SyncErrorStage::Addon,
-            SyncError::Request(_) | SyncError::BadStatus(_) | SyncError::InvalidBody => {
-                SyncErrorStage::Prices
-            }
+            SyncError::Request(_) => SyncErrorStage::Unreachable,
+            SyncError::BadStatus(_) if self.is_transient() => SyncErrorStage::Unreachable,
+            SyncError::BadStatus(_) | SyncError::InvalidBody => SyncErrorStage::Prices,
         }
     }
 }
@@ -72,6 +91,10 @@ impl SyncError {
 pub struct SyncStatus {
     pub last_success_at: Option<SystemTime>,
     pub last_success_realm: Option<String>,
+    /// The realm's own name for `last_success_realm`: the realm folder the game logged into
+    /// (auto mode), or the name goldcap.gg lists for the pinned slug. `None` while neither is
+    /// known; the slug is never turned into a name by guessing.
+    pub realm_name: Option<String>,
     pub last_error: Option<String>,
     /// Which stage `last_error` belongs to. `None` whenever `last_error` is
     /// — the two are only ever set together, by the same tick.
@@ -98,20 +121,6 @@ pub struct SyncStatus {
     pub region_hint: Option<crate::config::Region>,
 }
 
-impl SyncStatus {
-    /// Tray label: `"synced dentarg 12m ago"` / `"error: <short>"` /
-    /// `"not synced yet"` before the first attempt completes.
-    pub fn label(&self) -> String {
-        if let Some(err) = &self.last_error {
-            return format!("error: {}", truncate(err, 60));
-        }
-        match (&self.last_success_realm, self.last_success_at) {
-            (Some(realm), Some(at)) => format!("synced {realm} {}", humanize_age(at)),
-            _ => "not synced yet".to_string(),
-        }
-    }
-}
-
 /// Publishes the next scheduled tick. Free function rather than a method so
 /// the loop can call it while holding nothing else.
 pub fn schedule_next_tick(status: &Arc<Mutex<SyncStatus>>, at: SystemTime) {
@@ -127,30 +136,6 @@ fn set_syncing(status: &Arc<Mutex<SyncStatus>>, syncing: bool) {
     }
 }
 
-fn truncate(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
-fn humanize_age(at: SystemTime) -> String {
-    let elapsed = SystemTime::now()
-        .duration_since(at)
-        .unwrap_or_default()
-        .as_secs();
-    if elapsed < 60 {
-        "just now".to_string()
-    } else if elapsed < 3600 {
-        format!("{}m ago", elapsed / 60)
-    } else if elapsed < 86_400 {
-        format!("{}h ago", elapsed / 3600)
-    } else {
-        format!("{}d ago", elapsed / 86_400)
-    }
-}
 
 /// Total time the shared client gives a request that does not set its own limit.
 pub(crate) const CLIENT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -456,13 +441,65 @@ pub async fn resolve_realm_at(
             .map_err(|e| describe_err(&e, CLIENT_TIMEOUT))?
             .slug,
         404 => return Ok(None),
-        code => return Err(format!("resolve failed: HTTP {code}")),
+        code => return Err(format!("goldcap.gg answered {code}")),
     };
     slug_cache()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .insert(key, slug.clone());
     Ok(Some(slug))
+}
+
+/// Realm names by slug, per (API base, region), for the life of the process: the pinned realm's
+/// own name, for the Status screen. Filled once per region from `/v1/addon/realms`; a failed
+/// fetch is not remembered, so the next tick asks again.
+fn realm_names_cache() -> &'static Mutex<HashMap<(String, String), HashMap<String, String>>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), HashMap<String, String>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The name goldcap.gg lists for `slug` in `region`, or `None` when the list cannot be had or
+/// does not carry it.
+pub async fn realm_name_at(client: &reqwest::Client, base: &str, region: &str, slug: &str) -> Option<String> {
+    let key = (base.to_string(), region.to_string());
+    if let Some(names) = realm_names_cache().lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+        return names.get(slug).cloned();
+    }
+    #[derive(serde::Deserialize)]
+    struct Listed {
+        slug: String,
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Realms {
+        realms: Vec<Listed>,
+    }
+    let resp = client
+        .get(format!("{base}/v1/addon/realms"))
+        .query(&[("region", region)])
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let names: HashMap<String, String> =
+        resp.json::<Realms>().await.ok()?.realms.into_iter().map(|r| (r.slug, r.name)).collect();
+    let name = names.get(slug).cloned();
+    realm_names_cache().lock().unwrap_or_else(|p| p.into_inner()).insert(key, names);
+    name
+}
+
+/// What `effective_realm` found: the slug to fetch, the realm's own name when the game's
+/// folders named it, and the region hint.
+struct Effective {
+    slug: Option<String>,
+    name: Option<String>,
+    hint: Option<crate::config::Region>,
+    /// Auto mode could not ask goldcap.gg which realm the played one is: why. Only set when
+    /// there is no pinned realm to fall back to, so the tick reads as a site it could not reach,
+    /// not as a realm the player never set.
+    unreachable: Option<String>,
 }
 
 /// Which realm this tick is for, and the region the player's own files point at when it is
@@ -480,33 +517,39 @@ async fn effective_realm(
     base: &str,
     config: &Config,
     logger: &Logger,
-) -> (Option<String>, Option<crate::config::Region>) {
+) -> Effective {
     let pinned = config.realm_slug.trim();
     let pinned = (!pinned.is_empty()).then(|| pinned.to_string());
     if !config.realm_auto {
-        return (pinned, None);
+        return Effective { slug: pinned, name: None, hint: None, unreachable: None };
     }
 
     let retail = Path::new(&config.wow_retail_path);
     let portal = crate::wtf::read_game_settings(retail).region;
     let names = crate::wtf::list_realm_names(retail);
     let Some(newest) = names.first() else {
-        return (None, crate::realm_region::hint(config.region, portal.as_deref(), None));
+        return Effective {
+            slug: None,
+            name: None,
+            hint: crate::realm_region::hint(config.region, portal.as_deref(), None),
+            unreachable: None,
+        };
     };
     let region = config.region.to_string();
     let resolved = resolve_realm_at(client, base, &region, newest).await;
     let hint = crate::realm_region::hint_at(client, base, config.region, portal.as_deref(), newest, resolved.as_ref().ok()).await;
     match resolved {
-        Ok(Some(slug)) => (Some(slug), hint),
+        Ok(Some(slug)) => Effective { slug: Some(slug), name: Some(newest.clone()), hint, unreachable: None },
         failed => {
-            let why = match failed {
-                Err(e) => e,
-                _ => format!("realm \"{newest}\" not found on {region}"),
+            let (why, unreachable) = match failed {
+                Err(e) => (e.clone(), Some(e)),
+                _ => (format!("realm \"{newest}\" not found on {region}"), None),
             };
             logger.error(&format!("could not resolve last played realm \"{newest}\": {why}"));
             // Fall back to whatever was last pinned rather than syncing
             // nothing at all.
-            (pinned, hint)
+            let unreachable = unreachable.filter(|_| pinned.is_none());
+            Effective { slug: pinned, name: None, hint, unreachable }
         }
     }
 }
@@ -522,24 +565,39 @@ pub async fn sync_once(
 ) {
     set_syncing(status, true);
 
-    let (realm_slug, region_hint) = effective_realm(client, API_BASE, config, logger).await;
-    let realm_slug = realm_slug.unwrap_or_default();
+    let effective = effective_realm(client, API_BASE, config, logger).await;
+    let realm_slug = effective.slug.unwrap_or_default();
     if let Ok(mut s) = status.lock() {
-        s.region_hint = region_hint;
+        s.region_hint = effective.hint;
     }
-    if realm_slug.is_empty() || config.wow_retail_path.trim().is_empty() {
-        let msg = "not configured (realm or WoW path missing)".to_string();
-        logger.error(&format!("sync skipped: {msg}"));
+    let missing = if config.wow_retail_path.trim().is_empty() {
+        Some(SyncError::NotSetUp(Missing::Folder))
+    } else if realm_slug.is_empty() {
+        Some(match effective.unreachable {
+            Some(why) => SyncError::Request(why),
+            None => SyncError::NotSetUp(Missing::Realm),
+        })
+    } else {
+        None
+    };
+    if let Some(err) = missing {
+        logger.error(&format!("sync skipped: {err}"));
         if let Ok(mut s) = status.lock() {
-            s.last_error = Some(msg);
-            s.last_error_stage = Some(SyncErrorStage::Prices);
-            s.retry_soon = false;
+            s.last_error = Some(err.to_string());
+            s.last_error_stage = Some(err.stage());
+            s.retry_soon = err.is_transient();
         }
         set_syncing(status, false);
         return;
     }
 
     let region = config.region.to_string();
+    // The realm's own name for the Status screen: the one the game's folders gave, else the one
+    // goldcap.gg lists for the pinned slug.
+    let realm_name = match effective.name {
+        Some(name) => Some(name),
+        None => realm_name_at(client, API_BASE, &region, &realm_slug).await,
+    };
     let fetch_result = fetch_import_string(client, &region, &realm_slug).await;
 
     // Fetching and writing are attributed separately from here on: a write
@@ -590,6 +648,7 @@ pub async fn sync_once(
         if fetched_ok {
             s.last_success_at = Some(SystemTime::now());
             s.last_success_realm = Some(realm_slug.clone());
+            s.realm_name = realm_name;
             s.region = region_summary;
         }
         match &sync_error {
@@ -898,11 +957,6 @@ mod tests {
     }
 
     #[test]
-    fn label_before_first_sync() {
-        assert_eq!(SyncStatus::default().label(), "not synced yet");
-    }
-
-    #[test]
     fn a_write_failure_attributes_to_the_addon_stage() {
         assert_eq!(
             SyncError::Write("permission denied".into()).stage(),
@@ -911,58 +965,25 @@ mod tests {
     }
 
     #[test]
-    fn a_fetch_failure_attributes_to_the_prices_stage() {
-        assert_eq!(
-            SyncError::Request("timed out".into()).stage(),
-            SyncErrorStage::Prices
-        );
-        assert_eq!(SyncError::BadStatus(500).stage(), SyncErrorStage::Prices);
+    fn a_missed_site_and_an_answer_that_is_not_prices_are_told_apart() {
+        assert_eq!(SyncError::Request("timed out".into()).stage(), SyncErrorStage::Unreachable);
+        assert_eq!(SyncError::BadStatus(500).stage(), SyncErrorStage::Unreachable);
+        assert_eq!(SyncError::BadStatus(429).stage(), SyncErrorStage::Unreachable);
+        assert_eq!(SyncError::BadStatus(404).stage(), SyncErrorStage::Prices);
         assert_eq!(SyncError::InvalidBody.stage(), SyncErrorStage::Prices);
+        assert_eq!(SyncError::NotSetUp(Missing::Realm).stage(), SyncErrorStage::Setup(Missing::Realm));
+        assert!(!SyncError::NotSetUp(Missing::Folder).is_transient());
     }
 
     #[test]
-    fn label_reports_error_first() {
-        let status = SyncStatus {
-            last_success_at: Some(SystemTime::now()),
-            last_success_realm: Some("dentarg".into()),
-            last_error: Some("unexpected status 500".into()),
-            ..SyncStatus::default()
-        };
-        assert_eq!(status.label(), "error: unexpected status 500");
-    }
-
-    #[test]
-    fn label_reports_recent_success() {
-        let status = SyncStatus {
-            last_success_at: Some(SystemTime::now()),
-            last_success_realm: Some("dentarg".into()),
-            last_error: None,
-            ..SyncStatus::default()
-        };
-        assert_eq!(status.label(), "synced dentarg just now");
-    }
-
-    #[test]
-    fn label_reports_minutes_ago() {
-        let status = SyncStatus {
-            last_success_at: Some(SystemTime::now() - std::time::Duration::from_secs(12 * 60)),
-            last_success_realm: Some("dentarg".into()),
-            last_error: None,
-            ..SyncStatus::default()
-        };
-        assert_eq!(status.label(), "synced dentarg 12m ago");
-    }
-
-    #[test]
-    fn label_truncates_long_errors() {
-        let status = SyncStatus {
-            last_error: Some("x".repeat(200)),
-            ..SyncStatus::default()
-        };
-        let label = status.label();
-        assert!(label.starts_with("error: "));
-        assert!(label.chars().count() <= "error: ".len() + 60);
-        assert!(label.ends_with('…'));
+    fn an_error_reads_in_plain_words_never_as_a_raw_status() {
+        assert_eq!(SyncError::BadStatus(404).to_string(), "goldcap.gg answered 404");
+        assert_eq!(SyncError::Request("timed out after 60 s".into()).to_string(), "timed out after 60 s");
+        assert_eq!(SyncError::NotSetUp(Missing::Realm).to_string(), "no realm to fetch");
+        assert_eq!(SyncError::NotSetUp(Missing::Folder).to_string(), "no Retail folder is set");
+        for e in [SyncError::BadStatus(401), SyncError::InvalidBody, SyncError::Write("disk full".into())] {
+            assert!(!e.to_string().contains("unexpected status"), "{e}");
+        }
     }
 
     #[test]
@@ -1014,10 +1035,13 @@ mod tests {
             ..Config::default()
         };
         let logger = Logger::new(&dir.join("logs")).unwrap();
-        let (slug, hint) = effective_realm(&build_client(), &base, &config, &logger).await;
+        let found = effective_realm(&build_client(), &base, &config, &logger).await;
         std::fs::remove_dir_all(&dir).ok();
         let asked = seen.lock().unwrap().len();
-        (slug, hint, asked)
+        if found.slug.is_some() {
+            assert_eq!(found.name.as_deref(), Some(realm), "the played folder's own name comes with its slug");
+        }
+        (found.slug, found.hint, asked)
     }
 
     #[tokio::test]
@@ -1069,8 +1093,45 @@ mod tests {
         let s = status.lock().unwrap();
         assert!(s.last_error.is_some());
         assert!(s.last_success_at.is_none());
+        assert_eq!(s.last_error_stage, Some(SyncErrorStage::Setup(Missing::Folder)), "no folder is named, not a site");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // A folder but no realm to follow (pinned empty, auto mode with no realm folder yet): the
+    // tick says the realm is missing. It never asked goldcap.gg, so it must not say it could not
+    // reach it.
+    #[tokio::test]
+    async fn a_folder_without_a_realm_says_the_realm_is_missing() {
+        let client = build_client();
+        let dir = std::env::temp_dir().join(format!("goldcap-companion-no-realm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = Config { wow_retail_path: dir.to_string_lossy().into_owned(), retail_enabled: true, ..Config::default() };
+        let status = Arc::new(Mutex::new(SyncStatus::default()));
+        let logger = Logger::new(&dir.join("logs")).unwrap();
+
+        sync_once(&client, &config, &status, &logger, &dir).await;
+
+        let s = status.lock().unwrap();
+        assert_eq!(s.last_error_stage, Some(SyncErrorStage::Setup(Missing::Realm)));
+        assert_eq!(s.last_error.as_deref(), Some("no realm to fetch"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn the_pinned_realm_gets_the_name_goldcap_gg_lists_and_the_list_is_asked_once() {
+        let (base, seen) = crate::forever::tests::serve_once(crate::forever::tests::answer(
+            "200 OK",
+            r#"{"realms":[{"slug":"tarren-mill","name":"Tarren Mill"},{"slug":"kelthuzad","name":"Kel'Thuzad"}]}"#,
+        ));
+        let client = build_client();
+        assert_eq!(realm_name_at(&client, &base, "eu", "kelthuzad").await.as_deref(), Some("Kel'Thuzad"));
+        assert!(seen.recv().unwrap().starts_with("GET /v1/addon/realms?region=eu "));
+        // The stand answers once; the second name comes from the list already held.
+        assert_eq!(realm_name_at(&client, &base, "eu", "tarren-mill").await.as_deref(), Some("Tarren Mill"));
+        assert_eq!(realm_name_at(&client, &base, "eu", "nowhere").await, None);
+        assert_eq!(realm_name_at(&client, "http://127.0.0.1:9", "eu", "tarren-mill").await, None, "a list that cannot be had names nothing");
     }
 
     #[test]

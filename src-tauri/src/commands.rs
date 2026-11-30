@@ -205,6 +205,7 @@ pub fn get_status(state: State<AppState>) -> crate::status::StatusSnapshot {
     let mut snapshot = crate::status::build(&config, &status, &health, crate::luafile::now_unix());
     if let Some(dir) = state.config_path.parent() {
         snapshot.games = crate::forever::ForeverState::load_from(&dir.join(crate::forever::STATE_FILE_NAME)).games;
+        snapshot.pairing_refused = crate::status::pairing_refused(&config, &status.upload, &snapshot.games);
         snapshot.addons = crate::addon_install::AddonState::load_from(&dir.join(crate::addon_install::STATE_FILE_NAME))
             .lines
             .into_values()
@@ -262,7 +263,18 @@ pub async fn pair_with_code(
 
     let mut config = state.config.lock().unwrap_or_else(|p| p.into_inner()).clone();
     config.companion_token = token;
-    save_config(app, state, config)
+    save_config(app, state.clone(), config)?;
+    // goldcap.gg refused the old pairing, not this one: the window stops saying so now, and the
+    // sync that follows tries the ledger with the new pairing.
+    {
+        let mut status = state.status.lock().unwrap_or_else(|p| p.into_inner());
+        if status.upload.last_error_kind == Some(crate::upload::UploadFailure::Unauthorized) {
+            status.upload.last_error = None;
+            status.upload.last_error_kind = None;
+        }
+    }
+    let _ = state.trigger_tx.try_send(());
+    Ok(())
 }
 
 /// Drops the upload token. Goes through `save_config` so the running sync

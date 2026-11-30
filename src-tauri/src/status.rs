@@ -4,8 +4,10 @@
 //! tested without a running app.
 
 use crate::config::Config;
+use crate::forever::GameStatus;
 use crate::health::GameHealth;
-use crate::sync::{SyncErrorStage, SyncStatus};
+use crate::sync::{Missing, SyncErrorStage, SyncStatus};
+use crate::upload::{UploadFailure, UploadStats};
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -42,6 +44,17 @@ pub struct StatusSnapshot {
     pub forever_enabled: bool,
     pub region: String,
     pub realm_slug: String,
+    /// The realm follows the character played last (the Status plate says "Your last played
+    /// realm" until a sync has named it).
+    pub realm_auto: bool,
+    /// The realm's own name, as the game or goldcap.gg writes it ("Tarren Mill"), for the
+    /// last good Retail tick. `None` until one is known: the UI never shows the slug instead.
+    pub realm_name: Option<String>,
+    /// Paired, and goldcap.gg refused the token on the last try (the ledger upload, or any
+    /// leg of an enabled WoW: Forever install). Settings must not say "Paired" then.
+    pub pairing_refused: bool,
+    /// Retail is on and its last tick could not reach goldcap.gg (no connection, 5xx, 429).
+    pub site_unreachable: bool,
     pub syncing: bool,
     pub next_tick_at: Option<i64>,
     pub interval_minutes: u32,
@@ -84,21 +97,32 @@ pub fn build(
     // the Status screen skips these rows outright when `retailEnabled` is false, but the
     // snapshot itself must already say something harmless in case anything ever reads them
     // without checking that flag first (fixtures, a future screen).
+    let last_good = status.last_success_at.and_then(unix);
+    let region_upper = config.region.to_string().to_uppercase();
     let prices = if !config.retail_enabled {
         stage(StageHealth::NotConnected, None, "Retail is off", None)
     } else if !configured {
         stage(StageHealth::NotConnected, None, "Waiting for setup", None)
-    } else if status.last_error_stage == Some(SyncErrorStage::Prices) {
-        // A broken link is still a link that worked at some point — keep
+    } else if let Some(SyncErrorStage::Setup(missing)) = status.last_error_stage {
+        // The tick never asked goldcap.gg: say what is missing and where it is set, never that
+        // the site could not be reached.
+        let (detail, what) = match missing {
+            Missing::Folder => ("No Retail folder set".to_string(), "Pick your Retail folder in Settings."),
+            Missing::Realm if config.realm_auto => (
+                format!("No {region_upper} realm to fetch"),
+                "Log in to a character once, or pick your realm in Settings.",
+            ),
+            Missing::Realm => (format!("No {region_upper} realm to fetch"), "Pick your realm in Settings."),
+        };
+        stage(StageHealth::Broken, last_good, &detail, Some(what.to_string()))
+    } else if status.last_error_stage == Some(SyncErrorStage::Unreachable) {
+        // A broken link is still a link that worked at some point: keep
         // showing when, the same way the ledger stage below does, rather
         // than dropping it the moment this tick fails.
-        stage(
-            StageHealth::Broken,
-            status.last_success_at.and_then(unix),
-            "Could not reach goldcap.gg",
-            status.last_error.clone(),
-        )
-    } else if let Some(at) = status.last_success_at.and_then(unix) {
+        stage(StageHealth::Broken, last_good, "Could not reach goldcap.gg", status.last_error.clone())
+    } else if status.last_error_stage == Some(SyncErrorStage::Prices) {
+        stage(StageHealth::Broken, last_good, "goldcap.gg sent no prices", status.last_error.clone())
+    } else if let Some(at) = last_good {
         stage(StageHealth::Ok, Some(at), "Fetched from goldcap.gg", None)
     } else {
         stage(StageHealth::NotConnected, None, "No sync yet", None)
@@ -150,13 +174,33 @@ pub fn build(
             "Not paired, nothing is uploaded",
             None,
         )
-    } else if let Some(err) = &status.upload.last_error {
-        stage(
-            StageHealth::Broken,
-            status.upload.last_upload_at,
-            "Upload was refused",
-            Some(err.clone()),
-        )
+    } else if let Some(text) = status.upload.last_error.clone() {
+        let at = status.upload.last_upload_at;
+        // A kind is saved with every error since it existed; one without is read as a refusal.
+        match status.upload.last_error_kind.unwrap_or(UploadFailure::Refused) {
+            UploadFailure::Unauthorized => stage(
+                StageHealth::Broken,
+                at,
+                "Pairing refused",
+                Some("Your sales wait on this computer until you pair again.".into()),
+            ),
+            // Not a refusal: the rows wait and go with a later sync.
+            UploadFailure::Unreachable => {
+                let detail = match status.upload.pending {
+                    0 => "Waiting for goldcap.gg".to_string(),
+                    1 => "1 row waits for goldcap.gg".to_string(),
+                    n => format!("{n} rows wait for goldcap.gg"),
+                };
+                stage(StageHealth::NotConnected, at, &detail, None)
+            }
+            UploadFailure::Refused => stage(
+                StageHealth::Broken,
+                at,
+                "Upload was refused",
+                Some(format!("{text}. The Companion tries again with the next sync.")),
+            ),
+            UploadFailure::Unreadable => stage(StageHealth::Broken, at, "Could not read the ledger", Some(text)),
+        }
     } else if health.saved_vars_written_at.is_none() {
         stage(
             StageHealth::NotConnected,
@@ -165,17 +209,12 @@ pub fn build(
             None,
         )
     } else {
-        let queue = if status.upload.pending == 0 {
-            "queue empty".to_string()
-        } else {
-            format!("{} queued", status.upload.pending)
+        // The window adds when; rows still to go are named, an empty queue goes without saying.
+        let detail = match status.upload.pending {
+            0 => format!("{} rows sent", status.upload.total_sent),
+            n => format!("{} rows sent · {n} queued", status.upload.total_sent),
         };
-        stage(
-            StageHealth::Ok,
-            status.upload.last_upload_at,
-            &format!("{} rows sent · {queue}", status.upload.total_sent),
-            None,
-        )
+        stage(StageHealth::Ok, status.upload.last_upload_at, &detail, None)
     };
 
     StatusSnapshot {
@@ -185,6 +224,10 @@ pub fn build(
         forever_enabled: config.forever_enabled,
         region: config.region.to_string(),
         realm_slug: config.realm_slug.clone(),
+        realm_auto: config.realm_auto,
+        realm_name: status.realm_name.clone().filter(|_| config.retail_enabled),
+        pairing_refused: pairing_refused(config, &status.upload, &[]),
+        site_unreachable: config.retail_enabled && status.last_error_stage == Some(SyncErrorStage::Unreachable),
         syncing: status.syncing,
         next_tick_at: status.next_tick_at.and_then(unix),
         interval_minutes: config.interval_minutes,
@@ -202,6 +245,83 @@ pub fn build(
         version: env!("CARGO_PKG_VERSION").to_string(),
         games: Vec::new(),
         addons: Vec::new(),
+    }
+}
+
+/// Paired, and goldcap.gg refused the token on its last try: the Retail ledger upload (while
+/// Retail is on), or any leg of an enabled WoW: Forever install. Unpaired is never refused.
+pub fn pairing_refused(config: &Config, upload: &UploadStats, games: &[GameStatus]) -> bool {
+    let paired = !config.companion_token.trim().is_empty();
+    let retail = config.retail_enabled
+        && upload.last_error.is_some()
+        && upload.last_error_kind == Some(UploadFailure::Unauthorized);
+    // A Forever refusal belongs to the token it was made with: a pairing made since then has not
+    // been refused, even before the next sync has tried it. A refusal saved before the token was
+    // noted with it still counts.
+    let print = crate::forever::token_print(&config.companion_token);
+    let forever = config.forever_enabled
+        && games.iter().any(|g| {
+            g.game == crate::games::GameKind::Forever
+                && g.state.unauthorized
+                && g.state.refused_token.as_deref().map_or(true, |p| p == print)
+        });
+    paired && (retail || forever)
+}
+
+/// "just now", "4 min ago", "3 h ago", "2 d ago": the words the window uses too.
+fn ago(at: i64, now: i64) -> String {
+    let elapsed = (now - at).max(0);
+    if elapsed < 60 {
+        "just now".to_string()
+    } else if elapsed < 3600 {
+        format!("{} min ago", elapsed / 60)
+    } else if elapsed < 86_400 {
+        format!("{} h ago", elapsed / 3600)
+    } else {
+        format!("{} d ago", elapsed / 86_400)
+    }
+}
+
+/// The tray's one status line, for whichever games are on: the first thing the player has to
+/// act on, else when the Companion last brought anything in. Short, whole and in plain words;
+/// the menu never cuts it. `games` are the Forever installs from `forever.json`.
+pub fn tray_line(config: &Config, status: &SyncStatus, games: &[GameStatus], now: i64) -> String {
+    if !config.is_complete() {
+        return "Not set up yet".to_string();
+    }
+    if pairing_refused(config, &status.upload, games) {
+        return "Pairing refused: open the Companion to pair again".to_string();
+    }
+    if config.retail_enabled {
+        match status.last_error_stage {
+            Some(SyncErrorStage::Setup(Missing::Folder)) => return "Prices are not updating: no Retail folder set".to_string(),
+            Some(SyncErrorStage::Setup(Missing::Realm)) => return "Prices are not updating: no realm set".to_string(),
+            Some(SyncErrorStage::Unreachable) => return "Prices are not updating: goldcap.gg can't be reached".to_string(),
+            Some(SyncErrorStage::Prices) => return "Prices are not updating".to_string(),
+            Some(SyncErrorStage::Addon) => return "Prices could not be written to the addon".to_string(),
+            None => {}
+        }
+    }
+    let forever: Vec<&GameStatus> = if config.forever_enabled {
+        games.iter().filter(|g| g.game == crate::games::GameKind::Forever).collect()
+    } else {
+        Vec::new()
+    };
+    if forever.iter().any(|g| g.state.skipped.is_some()) {
+        return "Your last WoW: Forever scan was not sent".to_string();
+    }
+    if forever.iter().any(|g| g.state.scan_waits) {
+        return "Your WoW: Forever scan waits for goldcap.gg".to_string();
+    }
+    let retail_at = status.last_success_at.and_then(unix).filter(|_| config.retail_enabled);
+    let forever_at = forever.iter().flat_map(|g| [g.state.crowd_written_at, g.state.last_sent_at]).flatten().max();
+    match retail_at.max(forever_at) {
+        Some(at) => format!("Everything works, synced {}", ago(at, now)),
+        None if config.retail_enabled => "Not synced yet".to_string(),
+        None if forever.iter().any(|g| g.state.last_scan_at.is_some()) => {
+            "Waiting for prices for your auction house".to_string()
+        }
+        None => "Waiting for your first scan".to_string(),
     }
 }
 
@@ -270,6 +390,7 @@ mod tests {
                 last_upload_at: Some(NOW - 240),
                 pending: 0,
                 last_error: None,
+                last_error_kind: None,
             },
             ..SyncStatus::default()
         };
@@ -321,7 +442,7 @@ mod tests {
         assert_eq!(
             snap.prices.state,
             StageHealth::Ok,
-            "the site was reached fine — only the addon write failed"
+            "the site was reached fine, only the addon write failed"
         );
         assert_eq!(snap.addon.state, StageHealth::Broken);
         assert!(snap.addon.error.as_deref().unwrap().contains("permission denied"));
@@ -395,23 +516,228 @@ mod tests {
         assert!(snap.ledger.detail.contains("launch WoW"));
     }
 
-    #[test]
-    fn an_upload_error_breaks_the_ledger_stage() {
-        let mut config = configured();
-        config.companion_token = "tok".into();
-        let status = SyncStatus {
+    fn upload_failed(kind: UploadFailure, text: &str, pending: u64) -> SyncStatus {
+        SyncStatus {
             upload: crate::upload::UploadStats {
                 total_sent: 10,
-                pending: 4,
-                last_error: Some("unexpected status 503".into()),
+                pending,
+                last_error: Some(text.into()),
+                last_error_kind: Some(kind),
                 ..Default::default()
             },
             ..SyncStatus::default()
-        };
+        }
+    }
 
-        let snap = build(&config, &status, &healthy(), NOW);
+    fn paired() -> Config {
+        Config { companion_token: "tok".into(), ..configured() }
+    }
+
+    #[test]
+    fn the_ledger_line_names_rows_still_to_go_and_leaves_an_empty_queue_unsaid() {
+        let mut status = SyncStatus::default();
+        status.upload.total_sent = 142;
+        status.upload.last_upload_at = Some(NOW - 240);
+        assert_eq!(build(&paired(), &status, &healthy(), NOW).ledger.detail, "142 rows sent");
+        status.upload.pending = 8;
+        assert_eq!(build(&paired(), &status, &healthy(), NOW).ledger.detail, "142 rows sent · 8 queued");
+    }
+
+    #[test]
+    fn an_upload_the_site_answered_with_another_status_breaks_the_ledger_stage() {
+        let snap = build(&paired(), &upload_failed(UploadFailure::Refused, "goldcap.gg answered 400", 4), &healthy(), NOW);
         assert_eq!(snap.ledger.state, StageHealth::Broken);
-        assert_eq!(snap.ledger.error.as_deref(), Some("unexpected status 503"));
+        assert_eq!(snap.ledger.detail, "Upload was refused");
+        assert_eq!(
+            snap.ledger.error.as_deref(),
+            Some("goldcap.gg answered 400. The Companion tries again with the next sync.")
+        );
+        assert!(!snap.pairing_refused);
+    }
+
+    #[test]
+    fn a_refused_pairing_says_so_in_plain_words_and_flags_the_snapshot() {
+        let snap = build(&paired(), &upload_failed(UploadFailure::Unauthorized, "goldcap.gg answered 401", 4), &healthy(), NOW);
+        assert_eq!(snap.ledger.state, StageHealth::Broken);
+        assert_eq!(snap.ledger.detail, "Pairing refused");
+        let error = snap.ledger.error.unwrap();
+        assert!(!error.contains("401") && !error.contains("Unauthorized"), "{error}");
+        assert!(snap.pairing_refused);
+    }
+
+    #[test]
+    fn a_site_that_cannot_be_reached_is_rows_waiting_not_a_refusal() {
+        let snap = build(&paired(), &upload_failed(UploadFailure::Unreachable, "request failed: timed out after 20 s", 8), &healthy(), NOW);
+        assert_eq!(snap.ledger.state, StageHealth::NotConnected);
+        assert_eq!(snap.ledger.detail, "8 rows wait for goldcap.gg");
+        assert_eq!(snap.ledger.error, None);
+        assert!(!snap.pairing_refused);
+        let one = build(&paired(), &upload_failed(UploadFailure::Unreachable, "x", 1), &healthy(), NOW);
+        assert_eq!(one.ledger.detail, "1 row waits for goldcap.gg");
+    }
+
+    #[test]
+    fn an_error_saved_without_a_kind_still_breaks_the_ledger_stage() {
+        let mut status = upload_failed(UploadFailure::Refused, "goldcap.gg answered 400", 1);
+        status.upload.last_error_kind = None;
+        assert_eq!(build(&paired(), &status, &healthy(), NOW).ledger.state, StageHealth::Broken);
+    }
+
+    #[test]
+    fn a_missing_realm_or_folder_is_named_never_blamed_on_the_site() {
+        for (missing, auto, detail, hint) in [
+            (Missing::Realm, true, "No EU realm to fetch", "Log in to a character once"),
+            (Missing::Realm, false, "No EU realm to fetch", "Pick your realm in Settings."),
+            (Missing::Folder, false, "No Retail folder set", "Pick your Retail folder"),
+        ] {
+            let config = Config { realm_auto: auto, ..configured() };
+            let status = SyncStatus {
+                last_error: Some("no realm to fetch".into()),
+                last_error_stage: Some(SyncErrorStage::Setup(missing)),
+                ..SyncStatus::default()
+            };
+            let snap = build(&config, &status, &healthy(), NOW);
+            assert_eq!(snap.prices.state, StageHealth::Broken);
+            assert_eq!(snap.prices.detail, detail);
+            assert!(snap.prices.error.as_deref().unwrap().starts_with(hint), "{:?}", snap.prices.error);
+            assert!(!snap.prices.detail.contains("reach"));
+            assert!(!snap.site_unreachable);
+        }
+    }
+
+    #[test]
+    fn a_site_that_cannot_be_reached_says_so_and_flags_the_snapshot() {
+        let status = SyncStatus {
+            last_error: Some("timed out after 60 s".into()),
+            last_error_stage: Some(SyncErrorStage::Unreachable),
+            ..SyncStatus::default()
+        };
+        let snap = build(&configured(), &status, &healthy(), NOW);
+        assert_eq!(snap.prices.detail, "Could not reach goldcap.gg");
+        assert_eq!(snap.prices.error.as_deref(), Some("timed out after 60 s"));
+        assert!(snap.site_unreachable);
+        let off = build(&Config { retail_enabled: false, forever_enabled: true, ..configured() }, &status, &healthy(), NOW);
+        assert!(!off.site_unreachable, "Retail off never reports Retail's site trouble");
+    }
+
+    #[test]
+    fn the_realm_name_reaches_the_snapshot_and_the_slug_is_never_dressed_up_as_one() {
+        let named = SyncStatus { realm_name: Some("Tarren Mill".into()), ..SyncStatus::default() };
+        assert_eq!(build(&configured(), &named, &healthy(), NOW).realm_name.as_deref(), Some("Tarren Mill"));
+        let snap = build(&configured(), &SyncStatus::default(), &healthy(), NOW);
+        assert_eq!(snap.realm_name, None);
+        let json = serde_json::to_string(&snap).unwrap();
+        assert!(json.contains("\"realmName\":null"), "{json}");
+    }
+
+    fn forever_game(state: crate::forever::InstallState) -> GameStatus {
+        GameStatus { folder: "_forever_".into(), game: crate::games::GameKind::Forever, state }
+    }
+
+    #[test]
+    fn a_forever_install_whose_token_was_refused_is_a_refused_pairing_while_forever_is_on() {
+        let refused = forever_game(crate::forever::InstallState { unauthorized: true, ..Default::default() });
+        let both = Config { forever_enabled: true, ..paired() };
+        assert!(pairing_refused(&both, &UploadStats::default(), std::slice::from_ref(&refused)));
+        let forever_off = Config { forever_enabled: false, ..paired() };
+        assert!(!pairing_refused(&forever_off, &UploadStats::default(), std::slice::from_ref(&refused)));
+        let unpaired = Config { companion_token: String::new(), ..both };
+        assert!(!pairing_refused(&unpaired, &UploadStats::default(), &[refused]), "no token, nothing to refuse");
+    }
+
+    #[test]
+    fn a_forever_refusal_belongs_to_the_pairing_it_refused() {
+        let config = Config { forever_enabled: true, ..paired() };
+        let print = crate::forever::token_print(&config.companion_token);
+        let this_token = forever_game(crate::forever::InstallState { unauthorized: true, refused_token: Some(print), ..Default::default() });
+        assert!(pairing_refused(&config, &UploadStats::default(), &[this_token]));
+        let old_token = forever_game(crate::forever::InstallState {
+            unauthorized: true,
+            refused_token: Some(crate::forever::token_print("old")),
+            ..Default::default()
+        });
+        assert!(!pairing_refused(&config, &UploadStats::default(), &[old_token]), "paired again since");
+    }
+
+    // ---- the tray line ----
+
+    fn forever_only() -> Config {
+        Config {
+            retail_enabled: false,
+            forever_enabled: true,
+            forever_root_path: "/tmp/wow".into(),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn a_forever_only_player_is_told_when_the_companion_last_brought_prices_in() {
+        let game = forever_game(crate::forever::InstallState {
+            last_scan_at: Some(NOW - 3600),
+            last_sent_at: Some(NOW - 720),
+            crowd_written_at: Some(NOW - 240),
+            ..Default::default()
+        });
+        assert_eq!(tray_line(&forever_only(), &SyncStatus::default(), &[game], NOW), "Everything works, synced 4 min ago");
+    }
+
+    #[test]
+    fn a_forever_only_player_before_anything_came_is_told_what_it_waits_for() {
+        let config = forever_only();
+        assert_eq!(tray_line(&config, &SyncStatus::default(), &[], NOW), "Waiting for your first scan");
+        let scanned = forever_game(crate::forever::InstallState { last_scan_at: Some(NOW - 60), ..Default::default() });
+        assert_eq!(tray_line(&config, &SyncStatus::default(), &[scanned], NOW), "Waiting for prices for your auction house");
+        let skipped = forever_game(crate::forever::InstallState { skipped: Some("x".into()), crowd_written_at: Some(NOW), ..Default::default() });
+        assert_eq!(tray_line(&config, &SyncStatus::default(), &[skipped], NOW), "Your last WoW: Forever scan was not sent");
+        let waits = forever_game(crate::forever::InstallState { scan_waits: true, crowd_written_at: Some(NOW), ..Default::default() });
+        assert_eq!(tray_line(&config, &SyncStatus::default(), &[waits], NOW), "Your WoW: Forever scan waits for goldcap.gg");
+    }
+
+    #[test]
+    fn forever_turned_off_never_speaks_in_the_tray() {
+        let game = forever_game(crate::forever::InstallState { crowd_written_at: Some(NOW - 60), ..Default::default() });
+        let retail_only = Config { forever_enabled: false, ..configured() };
+        assert_eq!(tray_line(&retail_only, &SyncStatus::default(), &[game], NOW), "Not synced yet");
+    }
+
+    #[test]
+    fn the_tray_names_the_newest_sync_across_both_games() {
+        let config = Config { forever_enabled: true, ..configured() };
+        let status = SyncStatus {
+            last_success_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(NOW as u64 - 7200)),
+            ..SyncStatus::default()
+        };
+        let game = forever_game(crate::forever::InstallState { crowd_written_at: Some(NOW - 30), ..Default::default() });
+        assert_eq!(tray_line(&config, &status, &[game], NOW), "Everything works, synced just now");
+        assert_eq!(tray_line(&config, &status, &[], NOW), "Everything works, synced 2 h ago");
+    }
+
+    #[test]
+    fn the_tray_says_what_stops_prices_first_in_plain_words_and_whole() {
+        let config = configured();
+        for (stage, line) in [
+            (SyncErrorStage::Setup(Missing::Realm), "Prices are not updating: no realm set"),
+            (SyncErrorStage::Setup(Missing::Folder), "Prices are not updating: no Retail folder set"),
+            (SyncErrorStage::Unreachable, "Prices are not updating: goldcap.gg can't be reached"),
+            (SyncErrorStage::Addon, "Prices could not be written to the addon"),
+        ] {
+            let status = SyncStatus {
+                last_error: Some("x".repeat(400)),
+                last_error_stage: Some(stage),
+                ..SyncStatus::default()
+            };
+            let got = tray_line(&config, &status, &[], NOW);
+            assert_eq!(got, line);
+            assert!(!got.contains('\u{2026}') && !got.contains('\u{2014}') && !got.contains('\u{2013}'));
+        }
+    }
+
+    #[test]
+    fn a_refused_pairing_comes_first_in_the_tray() {
+        let status = upload_failed(UploadFailure::Unauthorized, "goldcap.gg answered 401", 3);
+        assert_eq!(tray_line(&paired(), &status, &[], NOW), "Pairing refused: open the Companion to pair again");
+        let unfinished = Config { realm_slug: String::new(), realm_auto: false, ..paired() };
+        assert_eq!(tray_line(&unfinished, &status, &[], NOW), "Not set up yet");
     }
 
     #[test]
