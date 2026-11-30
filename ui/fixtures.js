@@ -66,9 +66,9 @@ export const FIXTURES = {
   // The default production first run, not an edge case: Config::load_or_init
   // auto-detects wowRetailPath/foreverRootPath and persists them before the
   // wizard ever opens, so a wholly-empty config is actually the rare case.
-  // This one also pairs a config the user never finished — companionToken
+  // This one also pairs a config the user never finished (companionToken
   // already set, interval and startup already changed from their defaults,
-  // Retail already turned on — before an earlier session hit "Later" (or
+  // Retail already turned on) before an earlier session hit "Later" (or
   // just quit) with the realm still unresolved. The wizard reopening on
   // realmSlug being empty must not wipe any of that.
   "wizard: upgrade with a token": {
@@ -96,7 +96,7 @@ export const FIXTURES = {
     },
   },
 
-  // A player who has only WoW: Forever installed — the wizard's Games step
+  // A player who has only WoW: Forever installed: the wizard's Games step
   // finds only a Forever client, and the whole flow never asks for a realm.
   "wizard: forever-only, first run": {
     config: {
@@ -123,7 +123,7 @@ export const FIXTURES = {
     },
   },
 
-  // Retail and Forever were found on two entirely different drives — the case this whole
+  // Retail and Forever were found on two entirely different drives, the case this whole
   // feature exists for. The wizard's Games step must offer both independently, each with its own
   // path, even though neither folder is anywhere near the other.
   "wizard: two drives, first run": {
@@ -181,7 +181,7 @@ export const FIXTURES = {
       marketItems: 9439, marketTs: NOW - 2400,
       prices: stage("ok", NOW - 240, "Fetched from goldcap.gg"),
       addon: stage("ok", NOW - 240, "Written to GoldCap_AppData"),
-      ledger: stage("ok", NOW - 240, "142 rows sent · queue empty"),
+      ledger: stage("ok", NOW - 240, "142 rows sent"),
       games: [
         {
           folder: "_classic_beta_", game: "forever",
@@ -286,7 +286,7 @@ export const FIXTURES = {
     },
   },
 
-  // A Forever-only player who has never had a scan accepted yet — no market,
+  // A Forever-only player who has never had a scan accepted yet: no market,
   // no crowd line, just the "no scan uploaded yet" state and the reminder.
   "forever-only: no scan yet": {
     config: {
@@ -370,7 +370,7 @@ export const FIXTURES = {
     },
   },
 
-  // A retail-only player — the common case today, and the one that must
+  // A retail-only player, the common case today, and the one that must
   // render byte-for-byte what it always has: three stage rows, no Forever
   // card, no games list.
   "retail-only: status": {
@@ -381,7 +381,7 @@ export const FIXTURES = {
       marketItems: 9439, marketTs: NOW - 2400,
       prices: stage("ok", NOW - 240, "Fetched from goldcap.gg"),
       addon: stage("ok", NOW - 240, "Written to GoldCap_AppData"),
-      ledger: stage("ok", NOW - 240, "142 rows sent · queue empty"),
+      ledger: stage("ok", NOW - 240, "142 rows sent"),
     },
   },
 
@@ -402,9 +402,10 @@ export const FIXTURES = {
     status: {
       configured: true, paired: true, retailEnabled: true, foreverEnabled: false, region: "eu", realmSlug: "dentarg",
       syncing: false, nextTickAt: NOW + 600, intervalMinutes: 30, version: "1.15.0",
-      prices: stage("broken", null, "Could not reach goldcap.gg", "unexpected status 500"),
+      siteUnreachable: true,
+      prices: stage("broken", NOW - 7200, "Could not reach goldcap.gg", "goldcap.gg answered 500"),
       addon: stage("ok", NOW - 7200, "Written to GoldCap_AppData"),
-      ledger: stage("ok", NOW - 7200, "142 rows sent · queue empty"),
+      ledger: stage("ok", NOW - 7200, "142 rows sent"),
     },
   },
 
@@ -448,7 +449,7 @@ export const FIXTURES = {
       syncing: false, nextTickAt: NOW + 400, intervalMinutes: 30, version: "1.15.0",
       prices: stage("ok", NOW - 180, "Fetched from goldcap.gg"),
       addon: stage("ok", NOW - 180, "Written to GoldCap_AppData"),
-      ledger: stage("broken", NOW - 90000, "Upload was refused", "unexpected status 503"),
+      ledger: stage("broken", NOW - 90000, "Upload was refused", "goldcap.gg answered 400. The Companion tries again with the next sync."),
     },
   },
 
@@ -459,7 +460,7 @@ export const FIXTURES = {
       syncing: false, nextTickAt: NOW + 700, intervalMinutes: 30, version: "1.15.0",
       prices: stage("ok", NOW - 90, "Fetched from goldcap.gg"),
       addon: stage("notConnected", null, "No price file written yet"),
-      ledger: stage("ok", NOW - 90, "142 rows sent · queue empty"),
+      ledger: stage("ok", NOW - 90, "142 rows sent"),
     },
   },
 
@@ -507,7 +508,7 @@ FIXTURES["wizard: no portal, region unknown"] = wizardRetail({ region: null, rea
 const usConfigured = { ...configured, region: "us", realmSlug: "stormrage", realmAuto: true };
 FIXTURES["retail-only: US status"] = {
   config: usConfigured,
-  status: { ...FIXTURES["retail-only: status"].status, region: "us", realmSlug: "stormrage" },
+  status: { ...FIXTURES["retail-only: status"].status, region: "us", realmSlug: "stormrage", realmAuto: true, realmName: "Stormrage" },
 };
 // An install from before region detection: saved EU (the old default), plays on a US-only realm.
 FIXTURES["retail: set to EU, plays on US"] = {
@@ -516,8 +517,10 @@ FIXTURES["retail: set to EU, plays on US"] = {
   status: {
     ...FIXTURES["retail-only: status"].status,
     realmSlug: "",
+    realmAuto: true,
+    realmName: null,
     regionHint: "us",
-    prices: stage("broken", null, "Could not reach goldcap.gg", "not configured (realm or WoW path missing)"),
+    prices: stage("broken", null, "No EU realm to fetch", "Log in to a character once, or pick your realm in Settings."),
     addon: stage("notConnected", null, "No price file written yet"),
   },
 };
@@ -544,6 +547,170 @@ FIXTURES["addon: retail and forever"] = withAddons([
   addonLine({}),
   addonLine({ dir: "C:\\Program Files (x86)\\World of Warcraft\\_classic_beta_\\Interface\\AddOns", folder: "_classic_beta_", game: "forever", kind: "foreign", installedVersion: "0.21.0", updatedAt: null }),
 ]);
+
+// ---- the Bronze and night artboards, one fixture each, on the artboards' own numbers ----
+
+const forever = { ...configured, foreverEnabled: true, foreverRootPath: "C:\\Program Files (x86)\\World of Warcraft" };
+const addon41 = (over) => addonLine({ installedVersion: "0.41.0", availableVersion: "0.41.0", updatedAt: NOW - 86400, ...over });
+const foreverAddon = (over) =>
+  addon41({ dir: "C:\\Program Files (x86)\\World of Warcraft\\_forever_\\Interface\\AddOns", folder: "_forever_", game: "forever", ...over });
+const thunderfury = (over) => ({
+  folder: "_forever_", game: "forever",
+  market: "eu-thunderfury-horde", realm: "Thunderfury", faction: "Horde",
+  lastScanAt: NOW - 760, lastSentAt: NOW - 720, sentItems: 2310,
+  crowdItems: 1974, crowdTs: NOW - 600, crowdWrittenAt: NOW - 60,
+  impact: { at: NOW - 760, sentAt: NOW - 720, updated: 412, onlyYours: 38, first: false, realm: "Thunderfury", faction: "Horde" },
+  gear: { state: "pro", items: 37, writtenAt: NOW - 120, fetchedAt: NOW - 120 },
+  ...over,
+});
+const tarrenMill = {
+  configured: true, paired: true, retailEnabled: true, foreverEnabled: true, region: "eu", realmSlug: "", realmAuto: true,
+  realmName: "Tarren Mill", pairingRefused: false, siteUnreachable: false,
+  syncing: false, nextTickAt: NOW + 1560, intervalMinutes: 30, version: "1.28.0",
+  marketItems: 9439, marketTs: NOW - 2400,
+  prices: stage("ok", NOW - 240, "Fetched from goldcap.gg"),
+  addon: stage("ok", NOW - 240, "Written to GoldCap_AppData"),
+  ledger: stage("ok", NOW - 240, "142 rows sent"),
+  regionHint: null,
+};
+
+FIXTURES["design: Status, Pro account"] = {
+  config: { ...forever, realmSlug: "", realmAuto: true },
+  status: { ...tarrenMill, games: [thunderfury({})], addons: [foreverAddon({}), addon41({})] },
+};
+
+FIXTURES["design: Status, free account"] = {
+  config: { ...forever, realmSlug: "", realmAuto: true },
+  status: {
+    ...tarrenMill,
+    games: [thunderfury({ gear: { state: "notPro", items: null, writtenAt: null, fetchedAt: null } })],
+    addons: [foreverAddon({}), addon41({})],
+  },
+};
+
+FIXTURES["design: goldcap.gg unreachable"] = {
+  config: { ...forever, realmSlug: "", realmAuto: true },
+  status: {
+    ...tarrenMill,
+    siteUnreachable: true,
+    nextTickAt: NOW + 60,
+    marketItems: 9439,
+    prices: stage("broken", NOW - 7200, "Could not reach goldcap.gg", "timed out after 60 s"),
+    addon: stage("ok", NOW - 7200, "Written to GoldCap_AppData"),
+    ledger: stage("notConnected", NOW - 7200, "8 rows wait for goldcap.gg"),
+    games: [thunderfury({
+      lastScanAt: NOW - 300, scanWaits: true, crowdWrittenAt: NOW - 7200, impact: null,
+      gear: { state: "kept", items: 37, writtenAt: NOW - 7200, fetchedAt: NOW - 7200 },
+    })],
+    addons: [foreverAddon({}), addon41({})],
+  },
+};
+
+FIXTURES["design: pairing refused"] = {
+  config: { ...forever, realmSlug: "", realmAuto: true },
+  status: {
+    ...tarrenMill,
+    pairingRefused: true,
+    ledger: stage("broken", NOW - 3 * 86400, "Pairing refused", "Your sales wait on this computer until you pair again."),
+    games: [thunderfury({
+      unauthorized: true, impact: null,
+      gear: { state: "unpaired", items: null, writtenAt: null, fetchedAt: null },
+    })],
+    addons: [foreverAddon({}), addon41({})],
+  },
+};
+
+FIXTURES["design: wrong region, addon kept by another app"] = {
+  config: { ...configured, realmSlug: "", realmAuto: true },
+  detectedRegion: "us",
+  status: {
+    ...tarrenMill,
+    foreverEnabled: false,
+    realmName: null,
+    regionHint: "us",
+    nextTickAt: NOW + 600,
+    prices: stage("broken", null, "No EU realm to fetch", "Log in to a character once, or pick your realm in Settings."),
+    addon: stage("notConnected", null, "No price file written yet"),
+    ledger: stage("ok", NOW - 3600, "142 rows sent"),
+    games: [],
+    addons: [addon41({ kind: "foreign", installedVersion: "0.38.2", availableVersion: "0.41.0", updatedAt: null, lastChange: null })],
+  },
+};
+
+FIXTURES["design: update waiting"] = {
+  config: { ...configured, realmSlug: "", realmAuto: true },
+  update: { version: "1.28.1", kind: "pending", action: "Install and restart" },
+  updateReady: { version: "1.28.1", kind: "pending", action: "Install and restart" },
+  status: {
+    ...tarrenMill,
+    foreverEnabled: false,
+    games: [],
+    addons: [addon41({ kind: "waiting", installedVersion: "0.40.0", availableVersion: "0.41.0" })],
+  },
+};
+
+FIXTURES["design: first run, games"] = {
+  ...FIXTURES["wizard: both games, plus an unsupported one"],
+};
+
+FIXTURES["design: no game folder found"] = {
+  ...FIXTURES["wizard: no install found"],
+  pickForeverRootError: "No World of Warcraft install found under D:\\Games. Pick the folder that holds your Forever client.",
+};
+
+// Everything that can make the window long and the words wide, at once: the check that nothing
+// overflows, gets cut or hides behind the footer.
+FIXTURES["worst case: everything at once"] = {
+  config: { ...forever, realmSlug: "", realmAuto: true, companionToken: "tok" },
+  updateReady: { version: "1.28.1", kind: "manual", action: "Open downloads" },
+  status: {
+    ...tarrenMill,
+    realmName: "Azjol-Nerub and the Twisting Nether of Very Long Realm Names",
+    regionHint: "us",
+    siteUnreachable: true,
+    syncing: false,
+    prices: stage("broken", NOW - 3 * 86400, "Could not reach goldcap.gg",
+      "error sending request for url (https://goldcap.gg/v1/addon/region/eu/realm/azjol-nerub-and-the-twisting-nether/prices): operation timed out after 60 seconds"),
+    addon: stage("broken", NOW - 3 * 86400, "Could not write price data",
+      "could not write the addon's price file: C:\\Program Files (x86)\\World of Warcraft\\_retail_\\Interface\\AddOns\\GoldCap_AppData\\GoldCap_AppData.lua: Access is denied. (os error 5)"),
+    ledger: stage("notConnected", NOW - 3 * 86400, "12\u2009345 rows wait for goldcap.gg"),
+    games: [
+      thunderfury({
+        realm: "Classic Beta PvE 2 With A Very Long Server Name Indeed", faction: "Alliance",
+        skipped: "Your last scan has no realm name, so it was not sent. Update the GoldCap addon to 0.41.0 or newer, then scan the auction house again.",
+        reloadForPrices: true,
+        note: "goldcap.gg does not know your realm yet. It will as soon as another player on it scans, or after you play a character the game named the realm for.",
+        impact: { at: NOW - 760, sentAt: NOW - 720, updated: 123456, onlyYours: 12345, first: false, realm: "Classic Beta PvE 2 With A Very Long Server Name Indeed", faction: "Alliance" },
+        gear: { state: "kept", items: 1234, writtenAt: NOW - 90000, fetchedAt: NOW - 90000 },
+      }),
+      { folder: "_forever_ptr_", game: "forever", lastScanAt: NOW - 30, gear: { state: "failed", items: null, writtenAt: null, fetchedAt: null } },
+    ],
+    addons: [
+      foreverAddon({ kind: "failed", error: "could not move the new addon in: C:\\Program Files (x86)\\World of Warcraft\\_forever_\\Interface\\AddOns\\GoldCap: Access is denied. (os error 5)" }),
+      addon41({ kind: "foreign", installedVersion: "0.38.2", availableVersion: "0.41.0", updatedAt: null, lastChange: null }),
+    ],
+  },
+};
+
+// The quiet /reload line, the gear list goldcap.gg has none of yet, and a list that failed.
+FIXTURES["forever: new prices since the last /reload"] = {
+  config: { ...forever, retailEnabled: false },
+  status: {
+    ...tarrenMill,
+    retailEnabled: false,
+    games: [thunderfury({ reloadForPrices: true, impact: null, gear: { state: "noList", items: null, writtenAt: null, fetchedAt: null } })],
+    addons: [foreverAddon({})],
+  },
+};
+FIXTURES["forever: the gear list failed this time"] = {
+  config: { ...forever, retailEnabled: false },
+  status: {
+    ...tarrenMill,
+    retailEnabled: false,
+    games: [thunderfury({ impact: null, gear: { state: "failed", items: null, writtenAt: null, fetchedAt: null } })],
+    addons: [foreverAddon({})],
+  },
+};
 
 // Every older snapshot predates the addon install and carries none.
 for (const f of Object.values(FIXTURES)) f.status.addons ??= [];
