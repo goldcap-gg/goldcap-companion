@@ -4,6 +4,25 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.29.0 (unreleased)
+
+- A new look: the Companion window now looks like the game, with stone frames, gold
+  lettering, a portrait for each game and the game's own item icons. Long names and
+  messages wrap instead of being cut off.
+- WoW: Forever: with Pro, the status window says how many pieces of Blue and purple gear
+  went into the addon and when. Without Pro it links to the list on goldcap.gg.
+- When goldcap.gg no longer accepts your pairing, the window says "Pairing refused" and
+  offers "Pair again", and Settings no longer says you are paired. Pairing again counts
+  at once.
+- When goldcap.gg can't be reached, the window says so and when it tries again. Your
+  sales wait on this computer and go up later, instead of showing as refused.
+- Retail: when no realm or no game folder is set, the window says which one is missing
+  and where to set it. Your realm shows by its name, as the game writes it.
+- The reminder to type /reload shows only when the addon holds prices the game has not
+  loaded yet.
+- The tray menu's status line covers WoW: Forever too and says when the Companion last
+  synced.
+
 ## 1.28.0 (unreleased)
 
 - WoW: Forever: paired with a Pro account, the Companion now brings goldcap.gg's Blue and
