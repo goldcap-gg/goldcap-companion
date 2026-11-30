@@ -461,7 +461,7 @@
   flex: 1 1 auto;
   min-height: 0;
   margin: 0 16px;
-  padding: 18px 20px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
 }
@@ -486,15 +486,15 @@
 .wiz-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 14px;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 /* A light card on the parchment. */
 .leaf {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   padding: 8px 10px 10px;
   border-radius: 6px;
   border: 1px solid rgba(74, 46, 18, 0.35);
@@ -558,7 +558,7 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 8px;
   font-size: 13px;
   line-height: 18px;
 }

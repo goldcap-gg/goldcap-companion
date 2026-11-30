@@ -567,14 +567,18 @@ export function render(el, ctx) {
       line.append(mark, state);
       accountBody.append(line);
 
-      if (paired && !refused) {
+      // Below everything else when the pairing was refused (see the Unpair button).
+      let trailing = null;
+      if (paired) {
         // Unpairing is not fully recoverable: the ledger the addon holds is capped and WoW
         // rewrites SavedVariables at logout, so an unpair left unnoticed long enough loses data.
         // There is no modal anywhere in this design, so the button becomes its own confirmation;
         // its visible text is its accessible name, so the armed state is announced as shown.
         const drop = button("sbtn", "Unpair");
-        line.style.alignItems = "center";
-        mark.style.marginTop = "0";
+        if (!refused) {
+          line.style.alignItems = "center";
+          mark.style.marginTop = "0";
+        }
 
         function disarm() {
           // Disabling a focused button fires `blur`: without this guard the confirming click
@@ -614,8 +618,15 @@ export function render(el, ctx) {
             disarm();
           }
         });
-        line.append(drop);
-      } else {
+        // Refused, Unpair stays: a player who revoked this computer on purpose can drop it here.
+        if (refused) {
+          drop.style.alignSelf = "flex-start";
+          trailing = drop;
+        } else {
+          line.append(drop);
+        }
+      }
+      if (!paired || refused) {
         // Not paired, or goldcap.gg refused the saved pairing: a new code, and Pair (again).
         const open = button("sbtn");
         open.style.alignSelf = "flex-start";
@@ -667,6 +678,7 @@ export function render(el, ctx) {
         }
       }
 
+      if (trailing) accountBody.append(trailing);
       if (focus) state.focus();
     };
 
