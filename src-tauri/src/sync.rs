@@ -453,8 +453,10 @@ pub async fn resolve_realm_at(
 /// Realm names by slug, per (API base, region), for the life of the process: the pinned realm's
 /// own name, for the Status screen. Filled once per region from `/v1/addon/realms`; a failed
 /// fetch is not remembered, so the next tick asks again.
-fn realm_names_cache() -> &'static Mutex<HashMap<(String, String), HashMap<String, String>>> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, String), HashMap<String, String>>>> = OnceLock::new();
+type RealmNames = HashMap<(String, String), HashMap<String, String>>;
+
+fn realm_names_cache() -> &'static Mutex<RealmNames> {
+    static CACHE: OnceLock<Mutex<RealmNames>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

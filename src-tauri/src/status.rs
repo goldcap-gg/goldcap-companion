@@ -757,6 +757,57 @@ mod tests {
         assert!(json.contains("\"notConnected\"") || json.contains("\"ok\""));
     }
 
+    /// The window (ui/lib/format.js) reads these names; a rename here would empty a row while
+    /// every Rust test stays green.
+    #[test]
+    fn the_snapshot_spells_every_field_the_window_reads_the_way_it_reads_it() {
+        let status = SyncStatus { realm_name: Some("Tarren Mill".into()), ..SyncStatus::default() };
+        let mut snap = build(&Config { forever_enabled: true, realm_auto: true, ..paired() }, &status, &healthy(), NOW);
+        snap.games = vec![forever_game(crate::forever::InstallState {
+            market: Some("eu-thunderfury-horde".into()),
+            realm: Some("Thunderfury".into()),
+            faction: Some("Horde".into()),
+            last_scan_at: Some(NOW),
+            last_sent_at: Some(NOW),
+            sent_items: Some(2310),
+            note: Some("a note".into()),
+            crowd_written_at: Some(NOW),
+            unauthorized: true,
+            skipped: Some("why".into()),
+            scan_waits: true,
+            reload_for_prices: true,
+            gear: Some(crate::forever::GearStatus {
+                state: crate::forever::GearState::NotPro,
+                items: Some(37),
+                written_at: Some(NOW),
+                fetched_at: Some(NOW),
+            }),
+            ..Default::default()
+        })];
+        let json = serde_json::to_value(&snap).unwrap();
+        for key in [
+            "configured", "paired", "retailEnabled", "foreverEnabled", "region", "realmSlug", "realmAuto", "realmName",
+            "pairingRefused", "siteUnreachable", "syncing", "nextTickAt", "prices", "addon", "ledger", "marketItems",
+            "regionHint", "version", "games", "addons",
+        ] {
+            assert!(json.get(key).is_some(), "snapshot has no {key}: {json}");
+        }
+        assert_eq!(json["realmName"], "Tarren Mill");
+        assert_eq!(json["realmAuto"], true);
+        let game = &json["games"][0];
+        for key in [
+            "folder", "game", "market", "realm", "faction", "lastScanAt", "lastSentAt", "sentItems", "note", "waiting",
+            "crowdWrittenAt", "unauthorized", "skipped", "scanWaits", "reloadForPrices", "gear",
+        ] {
+            assert!(game.get(key).is_some(), "a game has no {key}: {game}");
+        }
+        assert_eq!(game["game"], "forever");
+        assert_eq!(game["gear"]["state"], "notPro");
+        for key in ["items", "writtenAt", "fetchedAt"] {
+            assert!(game["gear"].get(key).is_some(), "the gear line has no {key}: {game}");
+        }
+    }
+
     #[test]
     fn the_region_payload_count_and_age_reach_the_snapshot() {
         let status = SyncStatus {

@@ -540,7 +540,7 @@ pub struct InstallState {
     pub crowd_ts: Option<i64>,
     /// When this install's `AppData.lua` last actually carried a `foreverString` — distinct
     /// from `crowd_ts` (the site's own snapshot time for that payload): this is local write
-    /// time, what "crowd prices written to the addon <age>" on the Status screen means.
+    /// time, what "Everyone's prices written to the addon <age>" on the Status screen means.
     pub crowd_written_at: Option<i64>,
     /// The last upload attempt got a 401: the token is no longer good, so `AppData.lua` must
     /// say `foreverUpload = false` until a fresh upload actually succeeds — the addon's "shared
@@ -890,6 +890,7 @@ pub struct GearAnswer {
 }
 
 impl GearAnswer {
+    #[cfg(test)]
     fn none(state: GearState) -> Self {
         GearAnswer { body: None, state, fetched_at: None }
     }
