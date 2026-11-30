@@ -4,7 +4,7 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
-## 1.28.1 (unreleased)
+## 1.28.1 (2026-11-30)
 
 - WoW: Forever: the Blue and purple gear line is gone from the window while that strategy is
   paused on goldcap.gg. It comes back with the strategy.
