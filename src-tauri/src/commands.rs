@@ -324,6 +324,22 @@ pub fn open_account_page(app: AppHandle) -> Result<(), String> {
     open_in_browser(&app, "https://goldcap.gg/account")
 }
 
+/// The WoW: Forever card's "See the list on goldcap.gg": that region's strategies page, where the
+/// Blue and purple gear list lives. The region is one of the site's own (a market slug's first
+/// part); anything else opens the EU page, so nothing the webview sends can point elsewhere.
+#[tauri::command]
+pub fn open_forever_list(app: AppHandle, region: String) -> Result<(), String> {
+    open_in_browser(&app, &forever_list_url(&region))
+}
+
+pub fn forever_list_url(region: &str) -> String {
+    let region = match region {
+        "us" | "eu" | "kr" | "tw" | "cn" => region,
+        _ => "eu",
+    };
+    format!("https://goldcap.gg/forever/{region}/strategies")
+}
+
 /// Opens a page in the player's browser. On Linux a browser that is not running yet starts as
 /// the companion's child, so it is started through xdg-open without what the companion's own
 /// GTK runs with (see linux_env); the opener plugin, which passes all of it on, is the fallback.
@@ -375,4 +391,18 @@ pub async fn check_for_updates(
 #[tauri::command]
 pub fn install_update(app: AppHandle) {
     crate::updater::apply_staged(&app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gear_list_link_opens_a_known_region_and_nothing_else() {
+        assert_eq!(forever_list_url("us"), "https://goldcap.gg/forever/us/strategies");
+        assert_eq!(forever_list_url("cn"), "https://goldcap.gg/forever/cn/strategies");
+        for odd in ["", "EU", "beta", "eu/../../account", "https://example.com"] {
+            assert_eq!(forever_list_url(odd), "https://goldcap.gg/forever/eu/strategies", "{odd}");
+        }
+    }
 }

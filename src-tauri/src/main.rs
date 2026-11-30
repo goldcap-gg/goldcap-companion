@@ -87,6 +87,7 @@ fn main() {
             commands::pair_with_code,
             commands::unpair,
             commands::open_account_page,
+            commands::open_forever_list,
             commands::list_region_realms,
             commands::update_ready,
             commands::check_for_updates,
