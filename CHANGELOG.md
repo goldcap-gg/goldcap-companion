@@ -4,11 +4,16 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
-## 1.29.0 (unreleased)
+## 1.28.0 (unreleased)
 
+- WoW: Forever: paired with a Pro account, the Companion now brings goldcap.gg's Blue and
+  purple gear list for your auction house into the GoldCap addon, next to every player's
+  prices. Needs the matching addon release. Without Pro nothing changes.
 - A new look: the Companion window now looks like the game, with stone frames, gold
   lettering, a portrait for each game and the game's own item icons. Long names and
   messages wrap instead of being cut off.
+- WoW: Forever: the window names your auction house as goldcap.gg does, by region, server type
+  and faction, for example "EU · Normal · Horde", instead of the game's technical realm name.
 - WoW: Forever: with Pro, the status window says how many pieces of Blue and purple gear
   went into the addon and when. Without Pro it links to the list on goldcap.gg.
 - When goldcap.gg no longer accepts your pairing, the window says "Pairing refused" and
@@ -22,12 +27,6 @@ data.
   loaded yet.
 - The tray menu's status line covers WoW: Forever too and says when the Companion last
   synced.
-
-## 1.28.0 (unreleased)
-
-- WoW: Forever: paired with a Pro account, the Companion now brings goldcap.gg's Blue and
-  purple gear list for your auction house into the GoldCap addon, next to every player's
-  prices. Needs the matching addon release. Without Pro nothing changes.
 
 ## 1.27.0 (2026-11-26)
 
