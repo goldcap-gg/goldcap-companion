@@ -1,5 +1,5 @@
 /**
- * The GoldCap mark — a coin inside a sniper crosshair — as inline SVG.
+ * The GoldCap mark, a coin inside a sniper crosshair, as inline SVG.
  *
  * The same geometry the site header, the favicon and the app icon draw
  * (apps/web/public/assets/favicon.svg is this drawing). The window used to

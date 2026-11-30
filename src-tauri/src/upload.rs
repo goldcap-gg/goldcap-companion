@@ -49,6 +49,60 @@ pub fn with_client(req: reqwest::RequestBuilder, data: &LedgerData) -> reqwest::
     }
 }
 
+/// Why the last ledger pass did not get everything up, as the Status screen and the tray put it.
+/// The text in `UploadStats::last_error` is for the log; the screen words come from this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UploadFailure {
+    /// goldcap.gg could not be reached, or answered 5xx or 429: the rows wait and go next sync.
+    Unreachable,
+    /// 401: goldcap.gg no longer accepts this computer's pairing.
+    Unauthorized,
+    /// Any other answer: sending the same rows again gets the same answer.
+    Refused,
+    /// A SavedVariables file could not be read.
+    Unreadable,
+}
+
+impl UploadFailure {
+    /// The kind of an error text saved by a Companion that did not save the kind. Only ever
+    /// used until the next pass, which saves both.
+    fn of_legacy_text(text: &str) -> Self {
+        if text.contains("401") {
+            UploadFailure::Unauthorized
+        } else if text.starts_with("request failed") {
+            UploadFailure::Unreachable
+        } else if text.starts_with("could not read") {
+            UploadFailure::Unreadable
+        } else {
+            UploadFailure::Refused
+        }
+    }
+}
+
+/// One failed batch: what kind of failure, and the line for the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadError {
+    pub kind: UploadFailure,
+    pub text: String,
+}
+
+impl UploadError {
+    /// The answer to a request that reached goldcap.gg but was not a success.
+    pub fn from_status(code: u16) -> Self {
+        let kind = match code {
+            401 => UploadFailure::Unauthorized,
+            429 | 500..=599 => UploadFailure::Unreachable,
+            _ => UploadFailure::Refused,
+        };
+        UploadError { kind, text: format!("goldcap.gg answered {code}") }
+    }
+
+    pub fn unreachable(text: String) -> Self {
+        UploadError { kind: UploadFailure::Unreachable, text }
+    }
+}
+
 /// What the Status screen shows for the ledger stage. Kept next to the dedupe
 /// keys in the same file so a restart does not reset the counter to zero.
 #[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
@@ -58,7 +112,11 @@ pub struct UploadStats {
     pub last_upload_at: Option<i64>,
     /// Rows read out of SavedVariables that the server has not accepted yet.
     pub pending: u64,
+    /// The words for the last failure: always in the log, and on screen only under a refusal
+    /// the screen cannot name otherwise.
     pub last_error: Option<String>,
+    /// What kind of failure `last_error` was. Set and cleared with it.
+    pub last_error_kind: Option<UploadFailure>,
 }
 
 /// The on-disk shape. v1.0.0 wrote a bare array of keys; `load_from` still
@@ -76,6 +134,8 @@ struct PersistedState {
     pending: u64,
     #[serde(default)]
     last_error: Option<String>,
+    #[serde(default)]
+    last_error_kind: Option<UploadFailure>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -125,6 +185,9 @@ impl UploadState {
                     total_sent: p.total_sent,
                     last_upload_at: p.last_upload_at,
                     pending: p.pending,
+                    last_error_kind: p
+                        .last_error_kind
+                        .or_else(|| p.last_error.as_deref().map(UploadFailure::of_legacy_text)),
                     last_error: p.last_error,
                 },
             },
@@ -142,6 +205,7 @@ impl UploadState {
             last_upload_at: self.stats.last_upload_at,
             pending: self.stats.pending,
             last_error: self.stats.last_error.clone(),
+            last_error_kind: self.stats.last_error_kind,
         };
         let text = serde_json::to_string(&persisted)?;
         std::fs::write(path, text)
@@ -160,8 +224,9 @@ impl UploadState {
         self.stats.pending = pending;
     }
 
-    pub fn set_last_error(&mut self, error: Option<String>) {
-        self.stats.last_error = error;
+    pub fn set_last_error(&mut self, error: Option<UploadError>) {
+        self.stats.last_error_kind = error.as_ref().map(|e| e.kind);
+        self.stats.last_error = error.map(|e| e.text);
     }
 
     pub fn contains(&self, key: &str) -> bool {
@@ -357,15 +422,26 @@ pub async fn upload_batch(
     data: &LedgerData,
     entries: &[&LedgerEntry],
     gold: &[&GoldPoint],
-) -> Result<(), String> {
-    let res = with_client(client.post(UPLOAD_URL), data)
+) -> Result<(), UploadError> {
+    upload_batch_at(client, UPLOAD_URL, token, data, entries, gold).await
+}
+
+async fn upload_batch_at(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    data: &LedgerData,
+    entries: &[&LedgerEntry],
+    gold: &[&GoldPoint],
+) -> Result<(), UploadError> {
+    let res = with_client(client.post(url), data)
         .bearer_auth(token)
         .json(&serde_json::json!({ "entries": entries, "gold": gold }))
         .send()
         .await
-        .map_err(|e| format!("request failed: {}", crate::sync::describe_err(&e, crate::sync::CLIENT_TIMEOUT)))?;
+        .map_err(|e| UploadError::unreachable(format!("request failed: {}", crate::sync::describe_err(&e, crate::sync::CLIENT_TIMEOUT))))?;
     if !res.status().is_success() {
-        return Err(format!("unexpected status {}", res.status()));
+        return Err(UploadError::from_status(res.status().as_u16()));
     }
     Ok(())
 }
@@ -394,7 +470,7 @@ pub async fn upload_once(
     let mut sent = 0usize;
     let mut failed = 0usize;
     let mut pending_after = 0u64;
-    let mut last_error: Option<String> = None;
+    let mut last_error: Option<UploadError> = None;
 
     for file in crate::savedvars::saved_variables_paths(wow_retail_path) {
         let Ok(source) = std::fs::read_to_string(&file) else {
@@ -406,7 +482,10 @@ pub async fn upload_once(
                 // A file we cannot parse is reported once and skipped; it must
                 // never stop the loop or the other account's ledger.
                 logger.error(&format!("could not read {}: {e}", file.display()));
-                last_error = Some(format!("could not read {}", file.display()));
+                last_error = Some(UploadError {
+                    kind: UploadFailure::Unreadable,
+                    text: format!("could not read {}", file.display()),
+                });
                 continue;
             }
         };
@@ -439,7 +518,7 @@ pub async fn upload_once(
                     }
                     Err(e) => {
                         failed += 1;
-                        logger.error(&format!("ledger upload failed: {e}"));
+                        logger.error(&format!("ledger upload failed: {}", e.text));
                         last_error = Some(e);
                         break; // retry this file's remainder next tick
                     }
@@ -1259,6 +1338,72 @@ mod tests {
         assert_eq!(loaded.stats().last_upload_at, Some(1_785_600_000));
         assert_eq!(loaded.stats().pending, 3);
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_refused_pairing_a_missed_site_and_any_other_answer_are_told_apart() {
+        assert_eq!(UploadError::from_status(401).kind, UploadFailure::Unauthorized);
+        for code in [429, 500, 502, 503] {
+            assert_eq!(UploadError::from_status(code).kind, UploadFailure::Unreachable, "{code}");
+        }
+        for code in [400, 403, 404, 409, 413] {
+            assert_eq!(UploadError::from_status(code).kind, UploadFailure::Refused, "{code}");
+        }
+        assert_eq!(UploadError::from_status(401).text, "goldcap.gg answered 401");
+    }
+
+    #[tokio::test]
+    async fn a_batch_the_site_refuses_with_401_says_unauthorized_and_a_dead_port_says_unreachable() {
+        let client = crate::sync::build_client();
+        let data = LedgerData::default();
+        let (base, _seen) = crate::forever::tests::serve_once(crate::forever::tests::answer(
+            "401 Unauthorized",
+            r#"{"error":"unauthorized"}"#,
+        ));
+        let refused = upload_batch_at(&client, &format!("{base}/v1/ledger/upload"), "tok", &data, &[], &[]).await;
+        assert_eq!(refused.unwrap_err().kind, UploadFailure::Unauthorized);
+
+        let down = upload_batch_at(&client, "http://127.0.0.1:9/v1/ledger/upload", "tok", &data, &[], &[]).await;
+        let down = down.unwrap_err();
+        assert_eq!(down.kind, UploadFailure::Unreachable);
+        assert!(down.text.starts_with("request failed: could not connect"), "{}", down.text);
+    }
+
+    #[test]
+    fn the_failure_kind_is_saved_with_the_error_and_cleared_with_it() {
+        let dir = std::env::temp_dir().join(format!("goldcap-upload-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(STATE_FILE_NAME);
+        let mut state = UploadState::default();
+        state.set_last_error(Some(UploadError::from_status(401)));
+        state.save_to(&path).unwrap();
+        let back = UploadState::load_from(&path);
+        assert_eq!(back.stats().last_error_kind, Some(UploadFailure::Unauthorized));
+        assert_eq!(back.stats().last_error.as_deref(), Some("goldcap.gg answered 401"));
+
+        let mut state = back;
+        state.set_last_error(None);
+        assert_eq!(state.stats().last_error_kind, None);
+        assert_eq!(state.stats().last_error, None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_error_saved_before_kinds_existed_still_gets_one() {
+        let dir = std::env::temp_dir().join(format!("goldcap-upload-legacy-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(STATE_FILE_NAME);
+        for (text, kind) in [
+            ("unexpected status 401 Unauthorized", UploadFailure::Unauthorized),
+            ("request failed: timed out after 20 s", UploadFailure::Unreachable),
+            ("could not read /x/GoldCap.lua", UploadFailure::Unreadable),
+            ("unexpected status 400 Bad Request", UploadFailure::Refused),
+        ] {
+            std::fs::write(&path, serde_json::json!({ "keys": [], "lastError": text }).to_string()).unwrap();
+            assert_eq!(UploadState::load_from(&path).stats().last_error_kind, Some(kind), "{text}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

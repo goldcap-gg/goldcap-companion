@@ -2,58 +2,84 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>GoldCap Companion — fixtures</title>
+    <title>GoldCap Companion fixtures</title>
     <link rel="stylesheet" href="styles/tokens.css" />
     <link rel="stylesheet" href="styles/app.css" />
     <link rel="stylesheet" href="styles/screens.css" />
     <style>
-      /* The harness chrome is deliberately unstyled — it must never be
-         mistaken for part of the app. */
-      body { overflow: auto; }
+      /* The harness chrome is deliberately unstyled: it must never be mistaken for part of the app. */
+      body { overflow: auto; display: block; }
       .harness { padding: 16px; font-family: var(--font-body); }
-      .harness select, .harness button { font: inherit; margin-right: 8px; }
+      .controls select { font: inherit; margin-right: 8px; }
       .frame {
         width: 480px; height: 660px; margin-top: 12px;
         border: 1px solid var(--border-strong); border-radius: 14px;
         overflow: hidden; position: relative; background: var(--bg);
-        /* #root sizes itself as a flex item (see screens.css), the way it
-           does as a child of body in the real window. */
+        /* #root sizes itself as a flex item (see screens.css), the way it does as a child of body
+           in the real window. */
         display: flex; flex-direction: column;
       }
+      /* ?fixture=...&screen=... : the window alone at 480x660, for screenshots. */
+      body.bare { overflow: hidden; }
+      body.bare .harness { padding: 0; }
+      body.bare .controls { display: none; }
+      body.bare .frame { margin: 0; border: 0; border-radius: 0; }
     </style>
   </head>
   <body>
     <div class="harness">
-      <label>Fixture
-        <select id="fixture"></select>
-      </label>
-      <label>Screen
-        <select id="screen">
-          <option value="status">status</option>
-          <option value="wizard">wizard</option>
-          <option value="settings">settings</option>
-        </select>
-      </label>
+      <div class="controls">
+        <label>Fixture
+          <select id="fixture"></select>
+        </label>
+        <label>Screen
+          <select id="screen">
+            <option value="status">status</option>
+            <option value="wizard">wizard</option>
+            <option value="settings">settings</option>
+          </select>
+        </label>
+      </div>
       <div class="frame"><div id="root"></div></div>
     </div>
-    <p id="toast" class="toast glass" role="status" aria-live="polite"></p>
+    <p id="toast" class="toast" role="status" aria-live="polite"></p>
 
     <script type="module">
       import { mount, show } from "./app.js";
       import { FIXTURES } from "./fixtures.js";
 
+      const query = new URLSearchParams(location.search);
       const fixtureSel = document.getElementById("fixture");
       const screenSel = document.getElementById("screen");
       for (const name of Object.keys(FIXTURES)) {
         fixtureSel.add(new Option(name, name));
       }
+      if (query.has("fixture")) {
+        document.body.classList.add("bare");
+        fixtureSel.value = query.get("fixture");
+        screenSel.value = query.get("screen") ?? "status";
+      }
+
+      let current = null;
+
+      // lib/updateBanner.js talks to Tauri through lib/api.js directly, so the harness stands in
+      // for the two commands it uses.
+      window.__TAURI__ = {
+        core: {
+          invoke: (cmd) => {
+            if (cmd === "update_ready") return Promise.resolve(current?.updateReady ?? null);
+            if (cmd === "install_update") return Promise.resolve();
+            return Promise.reject(`not in the harness: ${cmd}`);
+          },
+        },
+      };
 
       function apiFor(name) {
         const f = structuredClone(FIXTURES[name]);
+        current = f;
         const delay = (v) => new Promise((r) => setTimeout(() => r(v), 120));
-        // Mirrors config.rs's is_complete for this harness only — the real app never
-        // duplicates the rule (it calls setup_complete), but a fixture stub has no Rust
-        // behind it to ask.
+        // Mirrors config.rs's is_complete for this harness only: the real app never duplicates
+        // the rule (it calls setup_complete), but a fixture stub has no Rust behind it to ask.
         const isComplete = (c) =>
           (c.retailEnabled || c.foreverEnabled) &&
           (!c.retailEnabled || (Boolean(c.wowRetailPath?.trim()) && (c.realmAuto || Boolean(c.realmSlug?.trim())))) &&
@@ -80,23 +106,28 @@
               foreverRootPath: f.foreverRoot ?? "",
               classicEraFound: f.classicEraFound ?? false,
             }),
-          pickForeverRoot: () => delay(f.foreverRoot ?? ""),
+          pickForeverRoot: () => (f.pickForeverRootError ? Promise.reject(f.pickForeverRootError) : delay(f.foreverRoot ?? "")),
           detectGames: () => delay(f.detectedGames ?? []),
           detectGame: () => delay(f.game ?? { region: null, realmNames: [] }),
           detectRegion: () => delay("detectedRegion" in f ? f.detectedRegion : (f.game?.region ?? null)),
           resolveRealm: (region, name) =>
             delay({ slug: name.toLowerCase().replace(/\s+/g, "-"), nameEn: name }),
-          pairWithCode: (code) => {
+          listRegionRealms: () =>
+            delay((f.game?.realmNames ?? ["Tarren Mill", "Ravencrest"]).map((n) => ({ name: n, slug: n.toLowerCase().replace(/\s+/g, "-") }))),
+          pairWithCode: () => {
             f.config.companionToken = "tok";
             f.status.paired = true;
+            f.status.pairingRefused = false;
             return delay();
           },
           unpair: () => {
             f.config.companionToken = "";
             f.status.paired = false;
+            f.status.pairingRefused = false;
             return delay();
           },
           openAccountPage: () => delay(),
+          openForeverList: () => delay(),
           checkForUpdates: () => delay(f.update ?? null),
           addonCheckNow: () => delay(f.status.addons ?? []),
           addonTakeOver: (dir) => {
@@ -107,9 +138,9 @@
       }
 
       function reload() {
-        mount(document.getElementById("root"), apiFor(fixtureSel.value)).then(
-          () => show(screenSel.value),
-        );
+        // mount() adds the update bar to the frame; a fixture switch starts from none.
+        document.querySelectorAll(".update-bar").forEach((b) => b.remove());
+        mount(document.getElementById("root"), apiFor(fixtureSel.value)).then(() => show(screenSel.value));
       }
       fixtureSel.addEventListener("change", reload);
       screenSel.addEventListener("change", () => show(screenSel.value));

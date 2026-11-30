@@ -1,454 +1,369 @@
-import { relativeTime, nextSyncLine, groupDigits, foreverScanLine, foreverCrowdLine, foreverMarketLine, foreverImpactLines, foreverPairLine, foreverNextStep, foreverHeroPhrase, PAIR_HOW, addonCard, regionHintLine } from "../lib/format.js";
+import {
+  statusHero,
+  heroSub,
+  foreverGames,
+  retailWhere,
+  retailRows,
+  regionHintLine,
+  foreverMarketLine,
+  foreverRegion,
+  foreverScanRow,
+  foreverCrowdRow,
+  foreverImpactLines,
+  foreverPairLine,
+  foreverNextStep,
+  foreverReloadLine,
+  gearLine,
+  GEAR_FREE_TEXT,
+  PAIR_HOW,
+  addonCard,
+} from "../lib/format.js";
 import { brandMarkSvg } from "../lib/brandMark.js";
+import { ICON, el, wowIcon, addonIcon, portrait, glyph, orb, outIcon } from "../lib/art.js";
 
 const POLL_MS = 5000;
 
-const DOT_CLASS = {
-  ok: "dot dot-ok",
-  notConnected: "dot dot-idle",
-  broken: "dot dot-broken",
-};
+const RETAIL_ICONS = { prices: ICON.prices, addon: ICON.written, ledger: ICON.ledger };
 
-const STAGE_TITLES = {
-  prices: "Prices from goldcap.gg",
-  addon: "Written to the addon",
-  ledger: "Ledger to the site",
-};
-
-const ORDER = ["prices", "addon", "ledger"];
-
-const BROKEN_PHRASE = {
-  prices: "Prices are not updating",
-  addon: "The addon is not receiving prices",
-  ledger: "Ledger is not uploading",
-};
-
-// Not a failure: the pipeline simply does not reach this far yet.
-const IDLE_PHRASE = {
-  prices: "Waiting for the first sync",
-  addon: "No prices written yet",
-  ledger: "Prices are flowing",
-};
-
-// Enabled Forever installs only — a game the player turned off must read as absent here too,
-// even while stale state from before they turned it off still sits in forever.json on disk.
-function foreverGames(s) {
-  return s.foreverEnabled ? (s.games ?? []).filter((g) => g.game === "forever") : [];
+function nowSec() {
+  return Math.floor(Date.now() / 1000);
 }
 
-// A revoked token, or a newest scan the Companion could not send: either way the player has
-// something to do.
-function foreverBroken(games) {
-  return games.some((g) => g.unauthorized || g.skipped);
+// One row of a plate: an icon, the label, the value and the mark at its end. Returns the row and
+// its value node, so the 1-second timer can re-date the value without rebuilding the row.
+function srow(icon, { label, value, mark }, iconClass = "") {
+  const row = el("div", "srow");
+  const valueEl = el("span", `srow-value${mark === "broken" ? " bad" : ""}`, value);
+  row.append(wowIcon(icon, 26, iconClass), el("span", "srow-label", label), valueEl, glyph(mark));
+  return { row, valueEl };
 }
 
-// The earliest failing link, in pipeline order — the ones after it may only
-// be failing because of it, so it is the one worth naming. Retail's three
-// stages only exist to consult once Retail is actually on; a Forever-only
-// player is judged by its own installs instead.
-function heroPhrase(s) {
-  if (!s.configured) return "Not configured";
-  if (s.retailEnabled) {
-    const broken = ORDER.find((k) => s[k].state === "broken");
-    if (broken) return BROKEN_PHRASE[broken];
-    const idle = ORDER.find((k) => s[k].state === "notConnected");
-    if (idle) return IDLE_PHRASE[idle];
+// The reason under a row: in red monospace when something broke, quiet when it only explains.
+function note(text, quiet = false) {
+  return el("p", `srow-note${quiet ? " quiet" : " mono"}`, text);
+}
+
+function pill(version) {
+  const p = el("span", "pill");
+  p.append(addonIcon(20), el("span", "mono", `Addon ${version}`), glyph("ok", 14));
+  return p;
+}
+
+// A plate's head: the game's portrait, its name and where it plays, with the faction's crest.
+function plateHead(game, title, sub, faction) {
+  const head = el("div", "plate-head");
+  const words = el("div", "grow");
+  words.append(el("h2", "", title));
+  if (sub) {
+    const line = el("p", "plate-sub");
+    if (faction === "Horde" || faction === "Alliance") line.append(wowIcon(faction === "Horde" ? ICON.horde : ICON.alliance, 16));
+    line.append(el("span", "", sub));
+    words.append(line);
   }
-  return foreverHeroPhrase(foreverGames(s), s);
+  head.append(portrait(game), words);
+  return head;
 }
 
-function heroState(s) {
-  const games = foreverGames(s);
-  if (foreverBroken(games)) return "broken";
-  if (!s.retailEnabled) return games.some((g) => g.lastSentAt || g.crowdWrittenAt) ? "ok" : "notConnected";
-  const stages = [s.prices, s.addon, s.ledger];
-  if (stages.some((st) => st.state === "broken")) return "broken";
-  if (stages.every((st) => st.state === "ok")) return "ok";
-  return "notConnected";
+// The addon's own lines at the foot of a plate, when it needs more than a version pill: who keeps
+// it, an error, and for a copy another app keeps, the button that hands it over.
+function addonPart(c, onTakeOver) {
+  const part = el("div", "addon-part");
+  const head = el("div", "row");
+  head.style.alignItems = "flex-start";
+  const words = el("div", "grow");
+  const title = el("p", "disp");
+  title.style.cssText = "font-size:14px;line-height:19px";
+  title.append("GoldCap addon");
+  if (c.version) title.append(" ", el("span", "mono", c.version));
+  words.append(title, el("p", "hint", c.detail));
+  head.append(addonIcon(26), words);
+  if (c.tone === "broken") head.append(glyph("broken"));
+  part.append(head);
+  if (c.error) part.append(note(c.error));
+  if (c.action) {
+    const button = el("button", "sbtn", c.action.label);
+    button.type = "button";
+    button.addEventListener("click", () => onTakeOver(c.action.dir, button));
+    part.append(button);
+  }
+  return part;
 }
 
-// Structural: title, dot, error line and the Pair button. Returns the
-// detail element alongside the row so the 1-second timer can rewrite just
-// that text without tearing the row (and any focus inside it) down.
-function stageRow(key, stage, ctx, canPair) {
-  const row = document.createElement("div");
-  row.className = "stage";
-
-  const dot = document.createElement("span");
-  dot.className = DOT_CLASS[stage.state];
-  row.append(dot);
-
-  const body = document.createElement("div");
-  body.className = "stage-body";
-
-  const title = document.createElement("div");
-  title.className = "stage-title";
-  title.textContent = STAGE_TITLES[key];
-  body.append(title);
-
-  const detail = document.createElement("div");
-  detail.className = "stage-detail";
-  detail.textContent = stage.detail;
-  body.append(detail);
-
-  if (stage.error) {
-    const err = document.createElement("div");
-    err.className = "stage-error mono";
-    err.textContent = stage.error;
-    body.append(err);
+// The addon on a plate: a pill in the head when the Companion keeps it and all is well, else its
+// own lines at the foot.
+function placeAddon(plate, head, c, onTakeOver) {
+  if (!c) return;
+  if (c.tone === "ok" && !c.error && !c.action) {
+    if (c.version) head.append(pill(c.version));
+    return;
   }
-
-  // Only the ledger has an action the user can take from here. Gated on the
-  // snapshot's own `paired` flag rather than sniffing the detail string, so
-  // a reworded Rust message cannot make this button silently vanish.
-  if (key === "ledger" && canPair && stage.state === "notConnected") {
-    const pair = document.createElement("button");
-    pair.className = "btn btn-primary btn-sm";
-    pair.textContent = "Pair";
-    pair.addEventListener("click", () => ctx.show("settings", { focus: "pair" }));
-    body.append(pair);
-  }
-
-  row.append(body);
-  return { row, detailEl: detail };
+  plate.append(addonPart(c, onTakeOver));
 }
 
-function impactBlock({ big, label, sub }) {
-  const box = document.createElement("div");
-  box.className = "impact";
-  const line = (tag, className, text) => {
-    const el = document.createElement(tag);
-    el.className = className;
-    el.textContent = text;
-    box.append(el);
-  };
-  if (big) {
-    line("span", "impact-big mono", big);
-    line("span", "impact-label", label);
+// The Blue and purple gear block: lit for Pro, quiet with a link without it, or one plain row
+// when no list came this time.
+function gearBlock(line, onOpenList) {
+  if (line.kind === "row") {
+    return srow(ICON.gearPurple, { label: "Blue and purple gear", value: line.value, mark: "idle" }, "epic").row;
   }
-  if (sub) line("p", "stage-detail", sub);
+  const free = line.kind === "free";
+  const box = el("div", `gear${free ? " free" : ""}`);
+  const pics = el("div", "gear-pics");
+  pics.append(wowIcon(ICON.gearBlue, free ? 28 : 34, "rare"), wowIcon(ICON.gearPurple, free ? 30 : 36, "epic"));
+  const words = el("div", "grow");
+  const title = el("p", "gear-title");
+  title.append(el("span", "", "Blue and purple gear"), el("span", "badge", "PRO"));
+  words.append(title);
+  if (free) {
+    words.append(el("p", "gear-text", GEAR_FREE_TEXT));
+    const link = el("button", "lbtn");
+    link.type = "button";
+    link.style.margin = "-6px 0 -8px";
+    link.append(el("span", "", "See the list on goldcap.gg"), outIcon(13));
+    link.addEventListener("click", onOpenList);
+    words.append(link);
+  } else {
+    words.append(el("p", "gear-text", line.text));
+  }
+  box.append(pics, words);
+  if (!free) box.append(glyph("ok"));
   return box;
 }
 
-// One Forever install's card: market (realm · faction), the scan and crowd-prices lines, any
-// note the site sent back, and the fixed reminder about when a scan actually reaches disk.
-// Returns the card alongside its two age-bearing paragraphs so paintTime can re-date them every
-// second without rebuilding the card (and losing focus/animation the way paintSnapshot's own
-// rebuild would).
-function foreverCard(g, paired, onPair) {
-  const card = document.createElement("div");
-  card.className = "card card-forever";
-
-  const head = document.createElement("div");
-  head.className = "row";
-  const title = document.createElement("span");
-  title.className = "stage-title";
-  title.textContent = "WoW: Forever";
-  head.append(title);
-  const market = foreverMarketLine(g);
-  if (market) {
-    const where = document.createElement("span");
-    where.className = "muted mono";
-    where.textContent = market;
-    head.append(where);
+// The impact row: how many prices the last scan updated, in gold, and what else it did.
+function impactRow(lines) {
+  const row = el("div", "srow");
+  row.style.alignItems = "flex-start";
+  const icon = wowIcon(ICON.impact);
+  icon.style.marginTop = "2px";
+  const words = el("div", "srow-label");
+  if (lines.big) {
+    const top = el("p");
+    const big = el("span", "disp", lines.big);
+    big.style.cssText = "color:var(--gold-hi);font-size:15px";
+    top.append(big, " ", lines.label);
+    words.append(top);
+    if (lines.sub) words.append(el("p", "hint", lines.sub));
+  } else {
+    words.append(el("p", "", lines.sub));
   }
-  card.append(head);
-
-  const scan = document.createElement("p");
-  scan.className = "stage-detail";
-  card.append(scan);
-
-  // The newest scan was not sent: why, and what to do.
-  if (g.skipped) {
-    const skipped = document.createElement("p");
-    skipped.className = "stage-error";
-    skipped.textContent = g.skipped;
-    card.append(skipped);
-  }
-
-  // Not paired: everyone's prices still come, the player's own scans stay home. Said, with the way
-  // to share them.
-  const pairLine = foreverPairLine(g, paired);
-  if (pairLine) {
-    const why = document.createElement("p");
-    why.className = "stage-detail";
-    why.textContent = pairLine;
-    const how = document.createElement("p");
-    how.className = "stage-detail";
-    how.textContent = PAIR_HOW;
-    const pair = document.createElement("button");
-    pair.className = "btn btn-primary btn-sm";
-    pair.type = "button";
-    pair.textContent = "Pair";
-    pair.addEventListener("click", onPair);
-    card.append(why, how, pair);
-  }
-
-  // Nothing scanned (or, paired, nothing sent) yet: the one thing left to do, in the game.
-  const next = foreverNextStep(g, paired);
-  if (next) {
-    const step = document.createElement("p");
-    step.className = "stage-detail";
-    step.textContent = next;
-    card.append(step);
-  }
-
-  // What that scan changed on its market, when goldcap.gg counted it. Not time-derived, so it
-  // is built once here; an answer without numbers leaves the card exactly as it was.
-  const impact = foreverImpactLines(g);
-  if (impact) card.append(impactBlock(impact));
-
-  const crowd = document.createElement("p");
-  crowd.className = "stage-detail";
-  card.append(crowd);
-
-  if (g.note) {
-    const note = document.createElement("p");
-    note.className = g.waiting ? "muted" : "stage-error mono";
-    note.textContent = g.note;
-    card.append(note);
-  }
-
-  const hint = document.createElement("p");
-  hint.className = "muted";
-  hint.textContent = `A new scan ${paired ? "uploads" : "is read"} after /reload or logging out: that is when WoW writes it to disk.`;
-  card.append(hint);
-
-  return { card, scanEl: scan, crowdEl: crowd };
+  row.append(icon, words);
+  return row;
 }
 
-// One card for the GoldCap addon in a game install: who looks after it, and for an addon another
-// app keeps, the button that hands it over. `onTakeOver` runs after the Rust side has recorded it.
-function addonCardEl(c, onTakeOver) {
-  const card = document.createElement("div");
-  card.className = "card";
+export function render(root, ctx) {
+  root.classList.add("screen-status");
 
-  const head = document.createElement("div");
-  head.className = "row";
-  const dot = document.createElement("span");
-  dot.className = c.tone === "ok" ? "dot dot-ok" : c.tone === "broken" ? "dot dot-broken" : "dot dot-idle";
-  const title = document.createElement("span");
-  title.className = "stage-title";
-  title.textContent = c.title;
-  head.append(dot, title);
-  card.append(head);
+  const head = el("header", "hero-head");
+  const brand = el("div", "brand-row");
+  brand.innerHTML = brandMarkSvg(26);
+  brand.append(el("span", "brand-name", "GoldCap"));
+  const settings = el("button", "ibtn");
+  settings.type = "button";
+  settings.title = "Settings";
+  settings.setAttribute("aria-label", "Settings");
+  settings.append(wowIcon(ICON.settings, 34));
+  settings.addEventListener("click", () => ctx.show("settings"));
+  brand.append(settings);
 
-  const detail = document.createElement("p");
-  detail.className = "stage-detail";
-  detail.textContent = c.detail;
-  card.append(detail);
+  const heroLine = el("div", "hero-line");
+  const heroWords = el("div", "grow");
+  const heroTitle = el("h1");
+  const heroSubEl = el("p", "hero-sub");
+  heroWords.append(heroTitle, heroSubEl);
+  let heroOrb = orb("idle");
+  heroLine.append(heroOrb, heroWords);
+  head.append(brand, heroLine);
 
-  if (c.error) {
-    const error = document.createElement("p");
-    error.className = "stage-error mono";
-    error.textContent = c.error;
-    card.append(error);
-  }
+  const body = el("main", "status-body scroll");
 
-  if (c.action) {
-    const button = document.createElement("button");
-    button.className = "btn";
-    button.type = "button";
-    button.textContent = c.action.label;
-    button.addEventListener("click", () => onTakeOver(c.action.dir, button));
-    card.append(button);
-  }
-  return card;
-}
+  const syncButton = el("button", "rbtn", "Sync now");
+  syncButton.type = "button";
+  const pairAgain = el("button", "rbtn", "Pair again");
+  pairAgain.type = "button";
+  pairAgain.addEventListener("click", goPair);
+  const buttons = el("div", "buttons");
+  const version = el("p", "version mono");
+  const foot = el("footer", "status-foot");
+  foot.append(buttons, version);
 
-export function render(el, ctx) {
-  el.classList.add("screen-status");
-
-  const top = document.createElement("div");
-  top.className = "topbar";
-  top.innerHTML = `<div class="brand">${brandMarkSvg()}GoldCap</div>`;
-  const gear = document.createElement("button");
-  gear.className = "icon-btn";
-  gear.type = "button";
-  gear.title = "Settings";
-  gear.setAttribute("aria-label", "Settings");
-  gear.textContent = "⚙";
-  gear.addEventListener("click", () => ctx.show("settings"));
-  top.append(gear);
-
-  const hero = document.createElement("div");
-  hero.className = "card card-hero hero";
-
-  // The Retail card: a small title row above the same three stage rows this screen has always
-  // shown, wrapped in .card so it reads next to the Forever card(s) rather than floating loose —
-  // hidden outright while Retail is off (see paintSnapshot).
-  const retailCard = document.createElement("div");
-  retailCard.className = "card";
-  const retailHead = document.createElement("div");
-  retailHead.className = "row";
-  const retailTitle = document.createElement("span");
-  retailTitle.className = "stage-title";
-  retailTitle.textContent = "Retail";
-  const retailWhere = document.createElement("span");
-  retailWhere.className = "muted mono";
-  retailHead.append(retailTitle, retailWhere);
-  // The player's own files point at another region than the saved one: said, with the one
-  // click that fixes it. Never switched without that click.
-  const regionBox = document.createElement("div");
-  regionBox.className = "stack";
-  const stages = document.createElement("div");
-  stages.className = "stages";
-  retailCard.append(retailHead, regionBox, stages);
-
-  // One card per Forever install currently enabled — rebuilt on every structural repaint
-  // (installs can appear/disappear between polls), unlike the Retail card above which is
-  // built once and only ever hidden/shown.
-  const foreverCards = document.createElement("div");
-  foreverCards.className = "stack";
-
-  // One card per game install whose GoldCap addon the Companion looks at, rebuilt with the
-  // snapshot like the Forever cards above.
-  const addonCards = document.createElement("div");
-  addonCards.className = "stack";
-
-  const meta = document.createElement("p");
-  meta.className = "meta dim";
-
-  const action = document.createElement("button");
-  action.className = "btn btn-primary";
-  action.type = "button";
-
-  const foot = document.createElement("p");
-  foot.className = "foot dim";
-
-  // Everything between the topbar and the pinned Sync button/version line.
-  // A plain .spacer (flex:1, no overflow handling) used to sit where this
-  // wrapper's gap now goes — fine as long as hero+stages+meta always fit
-  // the fixed window height, but the update bar (or several stage rows
-  // carrying real error text at once) can push their combined height past
-  // what's left, and a .spacer doesn't shrink: it just lets its neighbors
-  // overflow the screen and get clipped by body's `overflow: hidden`. This
-  // wrapper absorbs the same leftover space when there's slack, but also
-  // shrinks and scrolls internally when there isn't, so the Sync button and
-  // version line stay fully visible either way.
-  const scroll = document.createElement("div");
-  scroll.className = "status-scroll";
-  scroll.append(hero, foreverCards, retailCard, addonCards, meta);
-
-  el.append(top, scroll, action, foot);
+  root.append(head, body, foot);
 
   let snapshot = null;
   let disposed = false;
-  // One entry per stage row, so the 1-second timer can rewrite just the
-  // detail text instead of rebuilding the row (and evicting focus from it).
-  let stageDetails = [];
-  // One entry per Forever card, same reason: the 1-second timer re-dates the scan/crowd lines
-  // without rebuilding the card underneath a focused element.
-  let foreverDetails = [];
+  // Painters for the words that carry an age, re-run every second without rebuilding the plates
+  // (which would throw focus out of a button the player is on).
+  let timed = [];
 
-  // Everything structural: hero, stage rows (titles, dots, errors, the
-  // Pair button), the Sync button's label/disabled state, the version
-  // footer. Runs only when a new snapshot lands — never on the 1-second
-  // timer — so a focused Pair button and the hero dot's animation both
-  // survive between polls.
-  function paintSnapshot() {
-    if (!snapshot) return;
+  function goPair() {
+    ctx.show("settings", { focus: "pair" });
+  }
 
-    hero.replaceChildren();
-    const dot = document.createElement("span");
-    dot.className = `${DOT_CLASS[heroState(snapshot)]} dot-lg${snapshot.syncing ? " dot-pulse" : ""}`;
-    const phrase = document.createElement("h1");
-    phrase.textContent = heroPhrase(snapshot);
-    const where = document.createElement("p");
-    where.className = "muted hero-where mono";
-    where.textContent = snapshot.configured
-      ? snapshot.retailEnabled
-        ? `${snapshot.realmSlug} · ${snapshot.region.toUpperCase()}`
-        : "WoW: Forever"
-      : "not set up yet";
-    const headline = document.createElement("div");
-    headline.className = "row";
-    headline.append(dot, phrase);
-    hero.append(headline, where);
+  function foreverPlate(g, s, addonByFolder, now) {
+    const plate = el("section", "plate");
+    const c = addonByFolder.get(g.folder) ?? null;
+    addonByFolder.delete(g.folder);
+    const headEl = plateHead("forever", "WoW: Forever", foreverMarketLine(g), g.faction);
+    const rows = el("div", "rows");
+    plate.append(headEl, rows);
 
-    // Retail's three stage rows only exist while Retail is actually on — a disabled game gets
-    // no card at all, never a card full of "Retail is off" rows.
-    retailCard.hidden = !snapshot.retailEnabled;
-    if (snapshot.retailEnabled) {
-      retailWhere.textContent = `${snapshot.realmSlug} · ${snapshot.region.toUpperCase()}`;
-      regionBox.replaceChildren();
-      if (snapshot.regionHint) {
-        const why = document.createElement("p");
-        why.className = "stage-error";
-        why.textContent = regionHintLine(snapshot.regionHint, snapshot.region);
-        const sw = document.createElement("button");
-        sw.className = "btn btn-primary btn-sm";
-        sw.type = "button";
-        sw.textContent = `Switch to ${snapshot.regionHint.toUpperCase()}`;
-        sw.addEventListener("click", () => switchRegion(snapshot.regionHint, sw));
-        regionBox.append(why, sw);
+    const scanNow = foreverScanRow(g, s.paired, now);
+    const scan = srow(ICON.scan, scanNow);
+    rows.append(scan.row);
+    if (scanNow.note) rows.append(note(scanNow.note, true));
+    timed.push((t) => (scan.valueEl.textContent = foreverScanRow(g, s.paired, t).value));
+
+    const crowd = srow(ICON.everyone, foreverCrowdRow(g, now));
+    rows.append(crowd.row);
+    timed.push((t) => (crowd.valueEl.textContent = foreverCrowdRow(g, t).value));
+
+    const impact = foreverImpactLines(g);
+    if (impact) rows.append(impactRow(impact));
+
+    const gear = gearLine(g, s.paired, now);
+    if (gear) {
+      const block = gearBlock(gear, () => openList(g));
+      rows.append(block);
+      if (gear.kind === "pro") {
+        const text = block.querySelector(".gear-text");
+        timed.push((t) => (text.textContent = gearLine(g, s.paired, t)?.text ?? text.textContent));
       }
-      // Pairing is only offered once there is a realm to pair against — an
-      // unconfigured companion routes to the wizard, not to Settings.
-      const canPair = snapshot.configured && !snapshot.paired;
-      const rows = ORDER.map((k) => {
-        const { row, detailEl } = stageRow(k, snapshot[k], ctx, canPair);
-        return { row, stage: snapshot[k], el: detailEl };
-      });
-      stageDetails = rows.map(({ stage, el }, i) => ({ key: ORDER[i], stage, el }));
-      stages.replaceChildren(...rows.map(({ row }) => row));
-    } else {
-      stageDetails = [];
     }
 
-    const games = foreverGames(snapshot);
-    const cards = games.map((g) => ({ g, ...foreverCard(g, snapshot.paired, () => ctx.show("settings", { focus: "pair" })) }));
-    foreverDetails = cards;
-    foreverCards.replaceChildren(...cards.map(({ card }) => card));
+    // A note the site sent back: a wait is said quietly, anything else is a reason.
+    if (g.note) rows.append(note(g.note, g.waiting));
 
-    const now = Math.floor(Date.now() / 1000);
-    addonCards.replaceChildren(
-      ...(snapshot.addons ?? [])
-        .map((line) => addonCard(line, now))
-        .filter(Boolean)
-        .map((c) => addonCardEl(c, takeOver)),
-    );
+    const next = foreverNextStep(g, s.paired);
+    if (next) plate.append(el("p", "quiet-line", next));
 
-    action.textContent = snapshot.syncing ? "Syncing…" : "Sync now";
-    action.disabled = snapshot.syncing || !snapshot.configured;
+    const reload = foreverReloadLine(g);
+    if (reload) plate.append(el("p", "quiet-line", reload));
 
-    foot.textContent = `v${snapshot.version}`;
+    // Not paired: everyone's prices still come and the player's own scans stay home. Said, with
+    // the way to share them.
+    const pairText = foreverPairLine(g, s.paired);
+    if (pairText) {
+      const part = el("div", "addon-part");
+      const pair = el("button", "sbtn", "Pair");
+      pair.type = "button";
+      pair.addEventListener("click", goPair);
+      part.append(el("p", "hint", pairText), el("p", "hint", PAIR_HOW), pair);
+      plate.append(part);
+    }
 
+    placeAddon(plate, headEl, c, takeOver);
+    return plate;
+  }
+
+  function retailPlate(s, addon, now) {
+    const plate = el("section", "plate");
+    const headEl = plateHead("retail", "Retail", retailWhere(s), null);
+    plate.append(headEl);
+
+    // The player's own files point at another region than the saved one: said, with the one click
+    // that fixes it. Never switched without that click.
+    if (s.regionHint) {
+      const ask = el("div", "ask");
+      const sw = el("button", "rbtn h44", `Switch to ${s.regionHint.toUpperCase()}`);
+      sw.type = "button";
+      sw.addEventListener("click", () => switchRegion(s.regionHint, sw));
+      ask.append(wowIcon(ICON.region, 32), el("p", "", regionHintLine(s.regionHint, s.region)), sw);
+      plate.append(ask);
+    }
+
+    const rows = el("div", "rows");
+    plate.append(rows);
+    for (const r of retailRows(s, now)) {
+      const { row, valueEl } = srow(RETAIL_ICONS[r.key], r);
+      rows.append(row);
+      const noteEl = r.note ? note(r.note) : null;
+      if (noteEl) rows.append(noteEl);
+      timed.push((t) => {
+        const fresh = retailRows(s, t).find((x) => x.key === r.key);
+        valueEl.textContent = fresh.value;
+        if (noteEl) noteEl.textContent = fresh.note;
+      });
+      // Pairing is the one thing the ledger row can ask for, and only before any pairing.
+      if (r.key === "ledger" && s.configured && !s.paired && s.ledger.state === "notConnected") {
+        const pair = el("button", "sbtn", "Pair");
+        pair.type = "button";
+        pair.style.alignSelf = "flex-end";
+        pair.addEventListener("click", goPair);
+        rows.append(pair);
+      }
+    }
+
+    placeAddon(plate, headEl, addon, takeOver);
+    return plate;
+  }
+
+  // An addon line whose game has no plate here (the game is off): a small plate of its own.
+  function addonPlate(c, game) {
+    const plate = el("section", "plate");
+    const headEl = plateHead(game, game === "forever" ? "WoW: Forever" : "Retail", "", null);
+    plate.append(headEl);
+    placeAddon(plate, headEl, c, takeOver);
+    return plate;
+  }
+
+  function paintSnapshot() {
+    if (!snapshot) return;
+    const s = snapshot;
+    const now = nowSec();
+    timed = [];
+
+    const hero = statusHero(s);
+    const nextOrb = orb(hero.state);
+    if (s.syncing) nextOrb.classList.add("pulse");
+    heroOrb.replaceWith(nextOrb);
+    heroOrb = nextOrb;
+    heroTitle.textContent = hero.title;
+
+    // The addon in each game install goes on the plate of the game it sits in: a Forever plate
+    // takes the line for its own folder, the Retail plate the Retail one.
+    const lines = (s.addons ?? []).map((line) => ({ line, card: addonCard(line, now) })).filter((x) => x.card);
+    const byFolder = new Map(lines.filter((x) => x.line.game === "forever").map((x) => [x.line.folder, x.card]));
+    const retailAddon = lines.find((x) => x.line.game === "retail")?.card ?? null;
+
+    const plates = [];
+    if (!s.configured) {
+      const plate = el("section", "plate stack");
+      const go = el("button", "sbtn", "Set up GoldCap");
+      go.type = "button";
+      go.addEventListener("click", () => ctx.show("wizard"));
+      plate.append(el("p", "hint", "Pick your games to start: prices come once a game folder is set."), go);
+      plates.push(plate);
+    }
+    for (const g of foreverGames(s)) plates.push(foreverPlate(g, s, byFolder, now));
+    if (s.retailEnabled) plates.push(retailPlate(s, retailAddon, now));
+    for (const c of byFolder.values()) plates.push(addonPlate(c, "forever"));
+    if (!s.retailEnabled && retailAddon) plates.push(addonPlate(retailAddon, "retail"));
+    body.replaceChildren(...plates);
+
+    syncButton.disabled = s.syncing || !s.configured;
+    // Pairing refused: pairing again is the main thing to do, and syncing steps aside.
+    syncButton.className = s.pairingRefused ? "sbtn" : "rbtn";
+    syncButton.style.cssText = s.pairingRefused ? "min-height:48px;flex:none" : "";
+    buttons.replaceChildren(...(s.pairingRefused ? [syncButton, pairAgain] : [syncButton]));
+    version.textContent = `v${s.version}`;
     paintTime();
   }
 
-  // Only the time-derived strings: each stage's relative age, the Forever cards' scan/crowd
-  // lines, and the countdown. Runs every second, independent of the poll, so times keep moving
-  // between snapshots without touching the DOM nodes above them.
   function paintTime() {
     if (!snapshot) return;
-    const now = Math.floor(Date.now() / 1000);
-
-    for (const { key, stage, el } of stageDetails) {
-      const age = relativeTime(stage.at, now);
-      let text = age ? `${stage.detail} · ${age}` : stage.detail;
-      // The whole-market payload rides the prices leg: how many items it carried and how
-      // old its snapshot is, re-dated every second like the stage's own age.
-      if (key === "prices" && snapshot.marketItems) {
-        text += ` · ${groupDigits(snapshot.marketItems)} market items, priced ${relativeTime(snapshot.marketTs, now)}`;
-      }
-      el.textContent = text;
-    }
-
-    for (const { g, scanEl, crowdEl } of foreverDetails) {
-      scanEl.textContent = foreverScanLine(g, now);
-      const crowdText = foreverCrowdLine(g, now);
-      crowdEl.textContent = crowdText;
-      crowdEl.hidden = !crowdText;
-    }
-
-    meta.textContent = snapshot.syncing
-      ? "Syncing now…"
-      : nextSyncLine(snapshot.nextTickAt, now);
+    const t = nowSec();
+    heroSubEl.textContent = heroSub(snapshot, t);
+    for (const paint of timed) paint(t);
   }
 
-  // Saved like any Settings change, then synced right away. The pinned realm belonged to the
-  // old region, so it goes too: auto mode follows the last played realm on the new one.
+  function openList(g) {
+    ctx.api.openForeverList(foreverRegion(g)).catch((e) => {
+      if (!disposed) ctx.toast(String(e), true);
+    });
+  }
+
+  // Saved like any Settings change, then synced right away. The pinned realm belonged to the old
+  // region, so it goes too: auto mode follows the last played realm on the new one.
   async function switchRegion(region, button) {
     button.disabled = true;
     try {
@@ -467,7 +382,7 @@ export function render(el, ctx) {
   async function takeOver(dir, button) {
     button.disabled = true;
     const label = button.textContent;
-    button.textContent = "Handing it over…";
+    button.textContent = "Handing it over";
     try {
       await ctx.api.addonTakeOver(dir);
       if (disposed) return;
@@ -484,30 +399,24 @@ export function render(el, ctx) {
     try {
       const s = await ctx.api.getStatus();
       if (disposed) return;
-      // Most polls land between ticks and report the same thing the last
-      // one did. Rebuilding the stage rows then would evict focus from the
-      // Pair button (or restart the hero dot's pulse) for no reason, so
-      // only run the structural repaint when something actually changed.
+      // Most polls report what the last one did. Rebuilding the plates then would throw focus out
+      // of a button (and restart the orb's pulse) for nothing, so only repaint on a change.
       const unchanged = snapshot && JSON.stringify(s) === JSON.stringify(snapshot);
       snapshot = s;
-      if (unchanged) {
-        paintTime();
-      } else {
-        paintSnapshot();
-      }
+      if (unchanged) paintTime();
+      else paintSnapshot();
     } catch (e) {
       if (disposed) return;
       ctx.toast(String(e), true);
     }
   }
 
-  action.addEventListener("click", async () => {
-    action.disabled = true;
+  syncButton.addEventListener("click", async () => {
+    syncButton.disabled = true;
     try {
       await ctx.api.syncNow();
       if (disposed) return;
-      // Paint the in-flight state immediately rather than waiting up to a
-      // full poll for the backend to admit it started.
+      // Show the sync at once rather than waiting up to a poll for the backend to say it started.
       if (snapshot) {
         snapshot = { ...snapshot, syncing: true };
         paintSnapshot();
@@ -516,14 +425,13 @@ export function render(el, ctx) {
     } catch (e) {
       if (disposed) return;
       ctx.toast(String(e), true);
-      action.disabled = false;
+      syncButton.disabled = false;
     }
   });
 
   refresh();
   const poll = setInterval(refresh, POLL_MS);
-  // Independent of the poll so relative times and the countdown keep moving
-  // even while a request is in flight.
+  // Apart from the poll, so ages and the countdown keep moving while a request is in flight.
   const tick = setInterval(paintTime, 1000);
 
   return {

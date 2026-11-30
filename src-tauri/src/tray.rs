@@ -1,6 +1,6 @@
-//! Tray icon + menu: a disabled status line, "Sync now", "Open Companion…",
-//! and "Quit" — the entire visible surface of this app outside the
-//! companion window itself.
+//! Tray icon and menu: a disabled status line, "Sync now", "Open Companion"
+//! and "Quit", the entire visible surface of this app outside the companion
+//! window itself.
 
 use crate::state::AppState;
 use tauri::{
@@ -28,10 +28,10 @@ pub struct TrayHandles {
 
 pub fn build(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let status_item =
-        MenuItem::with_id(app, STATUS_ITEM_ID, "not synced yet", false, None::<&str>)?;
+        MenuItem::with_id(app, STATUS_ITEM_ID, "Not synced yet", false, None::<&str>)?;
     let sync_now_item = MenuItem::with_id(app, SYNC_NOW_ITEM_ID, "Sync now", true, None::<&str>)?;
     let settings_item =
-        MenuItem::with_id(app, SETTINGS_ITEM_ID, "Open Companion…", true, None::<&str>)?;
+        MenuItem::with_id(app, SETTINGS_ITEM_ID, "Open Companion", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, QUIT_ITEM_ID, "Quit", true, None::<&str>)?;
     let update_item = MenuItem::with_id(app, UPDATE_ITEM_ID, "", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
@@ -105,14 +105,20 @@ pub fn open_main_window(app: &AppHandle) {
 }
 
 /// Refreshes the tray tooltip and the disabled status menu line from the
-/// shared `SyncStatus`. Called right after every sync attempt and on a
-/// cosmetic timer so "Nm ago" keeps advancing between syncs.
+/// shared `SyncStatus` and the WoW: Forever installs in `forever.json` (the
+/// same file the Status window reads). Called right after every sync attempt
+/// and on a cosmetic timer so "4 min ago" keeps advancing between syncs.
 pub fn refresh(app: &AppHandle) {
     let state: State<AppState> = app.state();
-    let label = {
-        let status = state.status.lock().unwrap_or_else(|p| p.into_inner());
-        status.label()
+    let config = state.config.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let status = state.status.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let games = match state.config_path.parent() {
+        Some(dir) if config.forever_enabled => {
+            crate::forever::ForeverState::load_from(&dir.join(crate::forever::STATE_FILE_NAME)).games
+        }
+        _ => Vec::new(),
     };
+    let label = crate::status::tray_line(&config, &status, &games, crate::luafile::now_unix());
     let handles: State<TrayHandles> = app.state();
     let _ = handles.status_item.set_text(&label);
     let _ = handles

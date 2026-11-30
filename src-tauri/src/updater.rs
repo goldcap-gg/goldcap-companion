@@ -43,7 +43,7 @@ pub fn tray_label(kind: StagedKind, version: &str) -> String {
     match kind {
         StagedKind::Installed => format!("Restart to update to v{version}"),
         StagedKind::Pending => format!("Install update v{version} and restart"),
-        StagedKind::Manual => format!("Download update v{version}…"),
+        StagedKind::Manual => format!("Download update v{version}"),
     }
 }
 
@@ -351,7 +351,7 @@ mod tests {
     fn manual_staging_offers_the_download_page() {
         let staged = Staged::Manual { version: "1.6.0".into() };
         assert_eq!(staged.kind(), StagedKind::Manual);
-        assert_eq!(tray_label(staged.kind(), staged.version()), "Download update v1.6.0…");
+        assert_eq!(tray_label(staged.kind(), staged.version()), "Download update v1.6.0");
         assert_eq!(action_label(staged.kind()), "Open downloads");
     }
 

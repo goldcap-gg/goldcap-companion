@@ -60,7 +60,7 @@ export async function mount(root, api) {
   // survives every screen swap.
   mountUpdateBanner(root.parentElement ?? document.body);
   try {
-    // The one setup-complete rule lives in Rust (config.rs's `is_complete`) — this used to
+    // The one setup-complete rule lives in Rust (config.rs's `is_complete`); this used to
     // duplicate it here as "realm and retail path both set", which is exactly why a
     // Forever-only player could never finish setup: no retail path is ever coming.
     const complete = await api.setupComplete();

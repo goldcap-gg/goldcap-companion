@@ -1,7 +1,6 @@
-/* Primitives shared by all three screens. Panels are opaque on purpose:
-   an opaque surface with an explicit border is its own barrier layer, so
-   nothing sinks into the background. Glass is reserved for the three layers
-   that float over content — see .glass. */
+/* Primitives shared by every screen. The game's own frames (stone plates, red buttons, the
+   parchment, the bronze rings) are drawn here in CSS and inline SVG: no texture from the game is
+   shipped with the app. */
 
 *,
 *::before,
@@ -20,39 +19,29 @@ body {
   color: var(--fg);
   font-family: var(--font-body);
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   user-select: none;
   overflow: hidden;
-  /* #root and the update bar (lib/updateBanner.js prepends it as #root's
-     sibling here, so it survives every screen swap) are stacked as flex
-     items rather than plain block flow, so the bar's height is *subtracted*
-     from #root's rather than added on top of it — see #root below. */
+  /* #root and the update bar (lib/updateBanner.js puts it before #root, outside every screen)
+     are flex items, so the bar's height comes out of #root's instead of pushing it down. */
   display: flex;
   flex-direction: column;
 }
 
-/* A single soft gold bloom behind everything, so the window does not read as
-   a flat black rectangle. Fixed and non-interactive. */
-body::before {
-  content: "";
-  position: fixed;
-  inset: -40% 0 auto;
-  height: 60%;
-  background: radial-gradient(
-    60% 50% at 50% 0%,
-    rgba(245, 197, 66, 0.07),
-    transparent 70%
-  );
-  pointer-events: none;
+h1,
+h2,
+h3,
+p {
+  margin: 0;
 }
 
 h1,
 h2,
-h3 {
+h3,
+.disp {
   font-family: var(--font-display);
   font-weight: 600;
-  margin: 0;
   letter-spacing: -0.01em;
 }
 
@@ -64,275 +53,552 @@ h3 {
 .muted {
   color: var(--fg-muted);
 }
+
 .dim {
   color: var(--fg-dim);
 }
 
-/* ---------- surfaces ---------- */
-
-.card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px;
+[hidden] {
+  display: none !important;
 }
 
-.card-hero {
-  box-shadow: var(--glow-rest);
+/* ---------- the stone plate (a game frame with bronze corners) ---------- */
+
+.plate {
+  position: relative;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--bronze-lo);
+  border-radius: 3px;
+  background-color: var(--surface);
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Cpath d='M1 17V5.5C1 3 3 1 5.5 1H17' fill='none' stroke='%23000' stroke-width='3'/%3E%3Cpath d='M1 17V5.5C1 3 3 1 5.5 1H17' fill='none' stroke='%23a3824a' stroke-width='1.4'/%3E%3Ccircle cx='6' cy='6' r='2' fill='%23c9a46a' stroke='%23000' stroke-width='.8'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Cg transform='matrix(-1 0 0 1 18 0)'%3E%3Cpath d='M1 17V5.5C1 3 3 1 5.5 1H17' fill='none' stroke='%23000' stroke-width='3'/%3E%3Cpath d='M1 17V5.5C1 3 3 1 5.5 1H17' fill='none' stroke='%23a3824a' stroke-width='1.4'/%3E%3Ccircle cx='6' cy='6' r='2' fill='%23c9a46a' stroke='%23000' stroke-width='.8'/%3E%3C/g%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Cg transform='matrix(1 0 0 -1 0 18)'%3E%3Cpath d='M1 17V5.5C1 3 3 1 5.5 1H17' fill='none' stroke='%23000' stroke-width='3'/%3E%3Cpath d='M1 17V5.5C1 3 3 1 5.5 1H17' fill='none' stroke='%23a3824a' stroke-width='1.4'/%3E%3Ccircle cx='6' cy='6' r='2' fill='%23c9a46a' stroke='%23000' stroke-width='.8'/%3E%3C/g%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Cg transform='matrix(-1 0 0 -1 18 18)'%3E%3Cpath d='M1 17V5.5C1 3 3 1 5.5 1H17' fill='none' stroke='%23000' stroke-width='3'/%3E%3Cpath d='M1 17V5.5C1 3 3 1 5.5 1H17' fill='none' stroke='%23a3824a' stroke-width='1.4'/%3E%3Ccircle cx='6' cy='6' r='2' fill='%23c9a46a' stroke='%23000' stroke-width='.8'/%3E%3C/g%3E%3C/svg%3E"),
+    radial-gradient(130% 90% at 50% 0%, #1b1828 0%, #13111c 60%, #0f0d17 100%);
+  background-position: -1px -1px, calc(100% + 1px) -1px, -1px calc(100% + 1px), calc(100% + 1px) calc(100% + 1px), 0 0;
+  background-repeat: no-repeat;
+  box-shadow:
+    0 0 0 1px #000,
+    inset 0 0 0 1px #000,
+    inset 0 1px 0 1px rgba(255, 224, 138, 0.05),
+    inset 0 0 18px rgba(0, 0, 0, 0.55),
+    0 6px 18px rgba(0, 0, 0, 0.45);
 }
 
-/* WoW: Forever's card carries the site's Forever blue, so the two games read apart at a glance. */
-.card-forever {
-  border-color: rgba(127, 212, 238, 0.35);
-  background:
-    radial-gradient(120% 120% at 100% 0%, rgba(127, 212, 238, 0.1), transparent 60%),
-    var(--surface);
-}
+/* ---------- buttons ---------- */
 
-.glass {
-  background: color-mix(in oklab, var(--bg-elev) 82%, transparent);
-  backdrop-filter: blur(20px) saturate(1.2);
-  border: 1px solid var(--border-strong);
-}
-
-@supports not (backdrop-filter: blur(1px)) {
-  .glass {
-    background: var(--bg-elev);
-  }
-}
-
-/* ---------- state dots ---------- */
-
-.dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-  transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
-}
-.dot-ok {
-  background: var(--pos);
-  box-shadow: 0 0 12px -2px var(--pos);
-}
-.dot-idle {
-  background: transparent;
-  border: 1.5px solid var(--fg-dim);
-}
-.dot-broken {
-  background: var(--neg);
-  box-shadow: 0 0 12px -2px var(--neg);
-}
-
-.dot-pulse {
-  animation: dot-pulse var(--dur-slow) var(--ease) infinite alternate;
-}
-
-@keyframes dot-pulse {
-  from {
-    opacity: 0.45;
-    transform: scale(0.86);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-/* ---------- controls ---------- */
-
-.btn {
+button {
   font: inherit;
-  font-weight: 600;
-  color: var(--fg);
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 9px 14px;
+  color: inherit;
+}
+
+/* The red game button, after the game's gold-rimmed red button: three octagons stacked, a gold
+   rim, a thin black gap and the red slab, each with its corners cut. A layer inset by d keeps the
+   rim's width along the cut when its cut is c - d * (sqrt(2) - 1). */
+.rbtn,
+.rbtn::before,
+.rbtn::after {
+  clip-path: polygon(var(--cut) 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, var(--cut) 100%, 0 calc(100% - var(--cut)), 0 var(--cut));
+}
+
+.rbtn {
+  --cut: 8px;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 6px 30px;
+  margin: 0;
+  border: 0;
+  background: linear-gradient(180deg, #f6e2a0 0%, #d8b25a 28%, #a5772b 55%, #c99d48 78%, #f0d589 100%);
+  color: var(--gold-text);
+  font: 600 16px/1.2 var(--font-display);
+  letter-spacing: 0.01em;
+  text-align: center;
+  text-shadow: 0 1px 0 #000, 0 0 6px rgba(0, 0, 0, 0.7);
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  transition: filter var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
-.btn:hover:not(:disabled) {
-  border-color: var(--fg-dim);
+.rbtn::before,
+.rbtn::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
 }
 
-.btn:disabled {
-  opacity: 0.45;
+.rbtn::before {
+  --cut: 6.76px;
+  inset: 3px;
+  background: #120302;
+}
+
+.rbtn::after {
+  --cut: 6.14px;
+  inset: 4.5px;
+  background:
+    linear-gradient(180deg, rgba(255, 110, 85, 0.55) 0, rgba(255, 110, 85, 0) 3px),
+    linear-gradient(0deg, rgba(0, 0, 0, 0.5) 0, rgba(0, 0, 0, 0) 4px),
+    linear-gradient(90deg, rgba(255, 110, 85, 0.3) 0, rgba(255, 110, 85, 0) 3px, rgba(0, 0, 0, 0) calc(100% - 3px), rgba(0, 0, 0, 0.35) 100%),
+    radial-gradient(120% 160% at 50% 15%, #a3140d 0%, #7a0a07 55%, #4e0504 100%);
+}
+
+.rbtn:hover:not(:disabled) {
+  color: #ffe566;
+  filter: brightness(1.12);
+}
+
+.rbtn:active:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.rbtn:disabled {
+  filter: grayscale(0.85) brightness(0.72);
   cursor: default;
 }
 
-.btn-primary {
-  background: var(--gold);
-  border-color: var(--gold);
-  color: #0a0a0c;
-}
-.btn-primary:hover:not(:disabled) {
-  background: var(--gold-hi);
-  border-color: var(--gold-hi);
+.rbtn.h44 {
+  min-height: var(--hit);
+  padding: 4px 22px;
+  font-size: 15px;
 }
 
-.btn-ghost {
-  background: transparent;
-  border-color: var(--border);
-  color: var(--fg-muted);
-}
-
-/* A destructive variant — border and text only, same as the other two
-   modifiers above. The surface stays .btn's, so this never reads as
-   .btn-primary's gold, which is brand/action only, never a health state. */
-.btn-danger {
-  border-color: var(--neg);
-  color: var(--neg);
-}
-.btn-danger:hover:not(:disabled) {
-  border-color: var(--neg);
-  color: var(--neg);
-}
-
-.field {
-  width: 100%;
-  font: inherit;
-  color: var(--fg);
-  background: var(--bg-elev);
-  border: 1px solid var(--border-strong);
+/* The dark stone button for everything that is not the one main action. */
+.sbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--hit);
+  padding: 6px 16px;
+  margin: 0;
   border-radius: var(--radius-sm);
-  padding: 9px 11px;
-  user-select: text;
-  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  border: 1px solid var(--bronze);
+  background: var(--surface-2);
+  box-shadow: inset 0 1px 0 rgba(255, 224, 138, 0.12), 0 1px 0 #000;
+  color: var(--gold-hi);
+  font: 600 14px/1.2 var(--font-display);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
-/* A dropdown drawn here, for the same reason as the checkbox in screens.css: Linux paints its
-   own grey control over this background, so every OS gets this one, arrow included. */
-select.field {
-  appearance: none;
-  -webkit-appearance: none;
-  padding-right: 32px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a09cbe' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 12px center;
-  background-size: 10px 6px;
+.sbtn:hover:not(:disabled) {
+  border-color: var(--bronze-hi);
+  color: #fff1c2;
+}
+
+.sbtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.sbtn.warn {
+  border-color: var(--neg);
+  color: var(--neg-text);
+}
+
+/* A square stone button holding one picture (Settings, Back). */
+.ibtn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--hit);
+  height: var(--hit);
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--bronze);
+  background: #0d0b14;
+  box-shadow: inset 0 0 0 1px #000;
+  color: var(--gold-hi);
   cursor: pointer;
 }
 
-:where(.btn, .field, .link, a, select, input, button):focus-visible {
+.ibtn:hover {
+  border-color: var(--bronze-hi);
+}
+
+/* A button that reads as a link, at full click height. */
+.lbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--hit);
+  padding: 0 2px;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: var(--gold-hi);
+  font: 600 13px/1.3 var(--font-body);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lbtn:hover {
+  color: #fff1c2;
+}
+
+:where(button, input, select, a, [tabindex]):focus-visible {
   outline: none;
   box-shadow: var(--glow-focus);
 }
 
-.label {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--fg-dim);
-  margin-bottom: 6px;
+/* The cut corners clip any outline, so focus lights the rim itself. */
+.rbtn:focus-visible {
+  outline: none;
+  background: linear-gradient(180deg, #fffbe6 0%, #ffe9a3 40%, #ffd45c 100%);
 }
 
-/* A <button> that reads as a link: without the resets each OS draws its own button chrome
-   around the text (a grey bevelled box on Linux). Sized to its text, not to the column. */
-.link {
+/* ---------- form controls ---------- */
+
+.field {
+  display: block;
+  width: 100%;
+  min-height: var(--hit);
+  margin: 0;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--fg);
+  font: 600 14px var(--font-body);
+  user-select: text;
+}
+
+select.field {
   appearance: none;
   -webkit-appearance: none;
-  background: none;
-  border: 0;
-  padding: 0;
-  font: inherit;
-  align-self: flex-start;
-  color: var(--gold);
-  text-decoration: none;
-  border-radius: 4px;
+  padding-right: 40px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffe08a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+  background-size: 16px 16px;
   cursor: pointer;
 }
-.link:hover {
-  color: var(--gold-hi);
-  text-decoration: underline;
+
+select.field option,
+select.field optgroup {
+  background: var(--bg-elev);
+  color: var(--fg);
 }
 
-/* ---------- toast ---------- */
+.label {
+  display: block;
+  font: 600 13px/18px var(--font-display);
+  color: var(--fg-soft);
+}
+
+/* The game's checkbox: a dark well, and a gold tick with a black edge. */
+.cb {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  border-radius: 4px;
+  border: 1px solid var(--bronze-edge);
+  background-color: #0f0d16;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 20px 20px;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
+  cursor: pointer;
+}
+
+.cb:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M3.5 10.5l4.2 4.3L16.8 4.6' fill='none' stroke='%23000' stroke-width='4.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M3.5 10.5l4.2 4.3L16.8 4.6' fill='none' stroke='%23ffd100' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.cb:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A checkbox and its words, at full click height. */
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--hit);
+  cursor: pointer;
+}
+
+/* ---------- pictures ---------- */
+
+/* A WoW icon in a black and bronze edge. The picture comes from wow.zamimg.com while the app is
+   online; offline the plain tile stays. */
+.wi {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: var(--wi, 26px);
+  height: var(--wi, 26px);
+  border-radius: 4px;
+  border: 1px solid #000;
+  box-shadow: 0 0 0 1px var(--bronze-lo);
+  background: radial-gradient(circle at 50% 35%, #2a2438, #15121f);
+  overflow: hidden;
+}
+
+.wi img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.wi.rare {
+  border: 2px solid var(--rare);
+  box-shadow: 0 0 8px rgba(0, 112, 221, 0.55);
+}
+
+.wi.epic {
+  border: 2px solid var(--epic);
+  box-shadow: 0 0 10px rgba(163, 53, 238, 0.6);
+}
+
+.wi.round {
+  border-radius: 50%;
+}
+
+/* A game's portrait in a bronze ring. */
+.portrait {
+  flex: none;
+  width: var(--pt, 44px);
+  height: var(--pt, 44px);
+  border-radius: 50%;
+  border: 3px solid transparent;
+  background:
+    var(--art) center / cover padding-box,
+    linear-gradient(160deg, #f0d79c 0%, #a57e3f 30%, #5e3f19 55%, #c39a58 80%, #6e4c20 100%) border-box;
+  box-shadow: 0 0 0 1px #000, inset 0 0 0 1px rgba(0, 0, 0, 0.7), inset 0 0 8px rgba(0, 0, 0, 0.6), 0 2px 5px rgba(0, 0, 0, 0.55);
+}
+
+.portrait.forever {
+  --art: url("../art/portrait-forever.webp");
+}
+
+.portrait.retail {
+  --art: url("../art/portrait-retail.webp");
+}
+
+.portrait.classic {
+  --art: url("../art/portrait-classic.webp");
+}
+
+.portrait.off {
+  filter: grayscale(0.7);
+}
+
+/* A state orb in a bronze ring: green works, red needs you, amber waits, violet is still to come. */
+.orb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--orb, 56px);
+  height: var(--orb, 56px);
+  border-radius: 50%;
+  border: calc(var(--orb, 56px) / 14) solid transparent;
+  background:
+    radial-gradient(circle at 50% 38%, var(--orb-hi) 0%, var(--orb-mid) 52%, var(--orb-lo) 100%) padding-box,
+    linear-gradient(160deg, #e6c88a 0%, #9d7338 32%, #4f3313 58%, #b88d4c 82%, #5b3d16 100%) border-box;
+  box-shadow: 0 0 0 1px #000, inset 0 0 0 1px rgba(0, 0, 0, 0.75), inset 0 3px 8px rgba(255, 255, 255, 0.12), 0 3px 8px rgba(0, 0, 0, 0.6);
+  color: #fff6d6;
+}
+
+.orb svg {
+  display: block;
+}
+
+.orb.ok {
+  --orb-hi: #3fb37a;
+  --orb-mid: #1f7a4c;
+  --orb-lo: #0b3a22;
+}
+
+.orb.broken {
+  --orb-hi: #d2493d;
+  --orb-mid: #8f1f17;
+  --orb-lo: #420a07;
+}
+
+.orb.idle {
+  --orb-hi: #e2a73c;
+  --orb-mid: #9c6a17;
+  --orb-lo: #4a2f07;
+}
+
+.orb.todo {
+  --orb-hi: #4a4478;
+  --orb-mid: #2b2650;
+  --orb-lo: #14112a;
+}
+
+.orb.pulse {
+  animation: orb-pulse 1.1s var(--ease) infinite alternate;
+}
+
+@keyframes orb-pulse {
+  from {
+    filter: brightness(0.8);
+  }
+  to {
+    filter: brightness(1.15);
+  }
+}
+
+/* The small state marks at the end of a row. */
+.glyph {
+  flex: none;
+  display: block;
+}
+
+/* ---------- the parchment (first run) ---------- */
+
+.parch {
+  color: var(--parchment-ink);
+  border-radius: 4px;
+  background-color: #d4b47c;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .22 0 0 0 0 .08 0 0 0 .16 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600'%3E%3Cfilter id='m'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.012' numOctaves='3' seed='7'/%3E%3CfeColorMatrix values='0 0 0 0 .45 0 0 0 0 .3 0 0 0 0 .12 0 0 0 .22 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23m)'/%3E%3C/svg%3E"),
+    radial-gradient(ellipse 75% 70% at 50% 42%, #ead2a0 0%, #dcbc85 55%, #c09658 85%, #9c7136 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(80, 46, 14, 0.5),
+    inset 0 0 26px rgba(92, 56, 18, 0.55),
+    inset 0 0 6px rgba(60, 30, 8, 0.7),
+    0 0 0 1px #000,
+    0 0 0 3px var(--bronze-lo),
+    0 0 0 4px #000,
+    0 12px 30px rgba(0, 0, 0, 0.6);
+}
+
+/* ---------- the section strip (Settings) ---------- */
+
+.strip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin: 0 6px;
+  padding: 4px 18px;
+  border-top: 1px solid #8a6d3b;
+  border-bottom: 1px solid #3a2a14;
+  background: linear-gradient(180deg, #3d2d17 0%, #2b1f10 48%, #1e150a 100%);
+  box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgba(255, 224, 138, 0.12);
+  color: var(--gold-hi);
+  font: 600 14px/1.2 var(--font-display);
+  letter-spacing: 0.02em;
+}
+
+/* The bronze caps at either end of the strip. */
+.strip::before,
+.strip::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border: 1px solid #000;
+  background: linear-gradient(135deg, #f0d79c, #9d7338 55%, #5b3d16);
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.strip::before {
+  left: -6px;
+}
+
+.strip::after {
+  right: -6px;
+}
+
+/* ---------- the toast ---------- */
 
 .toast {
   position: fixed;
-  left: 50%;
-  bottom: 18px;
-  transform: translateX(-50%) translateY(8px);
-  /* Shrink-to-fit would stop at the half of the window right of `left: 50%`,
-     folding a long error into a tall narrow pill. */
+  left: 28px;
+  right: 28px;
+  bottom: 96px;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 auto;
   width: max-content;
-  max-width: calc(100vw - 32px);
-  padding: 8px 16px;
-  border-radius: 12px;
-  /* Solid, not .glass's see-through tint: WebKitGTK draws no backdrop blur,
-     and text under the toast showed through its own. */
-  background: var(--bg-elev);
-  font-size: 13px;
-  text-align: center;
+  max-width: calc(100vw - 56px);
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--bronze);
+  background: rgba(16, 13, 32, 0.96);
+  box-shadow: 0 0 0 1px #000, 0 12px 28px rgba(0, 0, 0, 0.6);
+  font-size: 13.5px;
+  line-height: 19px;
   overflow-wrap: anywhere;
   opacity: 0;
   pointer-events: none;
+  transform: translateY(8px);
   transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
 
 .toast.show {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+  transform: none;
 }
 
 .toast.error {
-  color: var(--neg);
-  border-color: var(--neg);
+  width: auto;
+  background: rgba(26, 10, 12, 0.96);
+  border-color: #8c2a22;
+  color: #ffd2cc;
 }
 
-/* ---------- update bar ----------
-   The visible half of auto-update. It sits above every screen rather than
-   inside one, because an update offer is about the app, not about whatever
-   the window happens to be showing. Gold, because it is the one thing in
-   this window that asks for a decision. */
+.toast .glyph {
+  margin-top: 1px;
+}
 
+/* ---------- the update bar ---------- */
+
+/* Above every screen, because an update is about the app, not about what the window shows. */
 .update-bar {
+  position: relative;
+  z-index: 2;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 0 0 14px;
-  padding: 10px 12px;
-  border: 1px solid var(--gold-lo);
-  border-radius: var(--radius);
-  background: var(--gold-faint);
+  min-height: 64px;
+  padding: 10px 16px;
+  background: var(--ember);
+  border-bottom: 1px solid var(--brass);
+  box-shadow: 0 0 0 1px #000, 0 6px 18px rgba(0, 0, 0, 0.5);
 }
 
-.update-bar[hidden] {
-  display: none;
+.update-bar .wi {
+  --wi: 36px;
+  box-shadow: 0 0 0 1px var(--bronze-edge);
 }
 
 .update-bar-text {
   flex: 1;
   min-width: 0;
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.4;
-  color: var(--fg);
+  font: 600 14px/19px var(--font-display);
+  color: #f2e6c8;
+  overflow-wrap: anywhere;
 }
 
-.update-bar-action {
-  flex-shrink: 0;
-  padding: 7px 13px;
-  border: 1px solid var(--gold);
-  border-radius: var(--radius-sm);
-  background: var(--gold-soft);
-  color: var(--gold-hi);
-  font-family: var(--font-display);
-  font-size: 12px;
-  cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease);
+.update-bar .rbtn {
+  flex: none;
 }
 
-.update-bar-action:hover:not(:disabled) {
-  background: var(--gold);
-  color: var(--bg);
-}
-
-.update-bar-action:disabled {
-  opacity: 0.6;
-  cursor: default;
+@media (prefers-reduced-motion: reduce) {
+  .orb.pulse {
+    animation: none;
+  }
 }

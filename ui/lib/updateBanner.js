@@ -1,16 +1,17 @@
 import { installUpdate, updateReady } from "./api.js";
+import { ICON, wowIcon } from "./art.js";
 
 /**
  * The "an update is waiting" bar.
  *
- * The updater has always found and staged updates on its own — but the only
+ * The updater has always found and staged updates on its own, but the only
  * place it said so was a tray menu item, and nobody opens the menu of a tray
  * app that appears to be working. A companion left running for weeks could
  * therefore sit on an old build with nothing on screen ever mentioning it.
  * This is the visible half: whenever the window is open, the offer is on it.
  *
  * Mounted once by app.js above the screens, so it survives screen swaps and
- * every screen inherits it. It appears on two occasions — the check that
+ * every screen inherits it. It appears on two occasions: the check that
  * lands while the window is open (the `update-staged` event) and a window
  * opened after the fact (the `update_ready` query on mount).
  */
@@ -24,9 +25,9 @@ export function mountUpdateBanner(host) {
 
   const action = document.createElement("button");
   action.type = "button";
-  action.className = "update-bar-action";
+  action.className = "rbtn h44";
 
-  bar.append(text, action);
+  bar.append(wowIcon(ICON.update, 36), text, action);
   host.prepend(bar);
 
   let current = null;
@@ -47,8 +48,8 @@ export function mountUpdateBanner(host) {
 
   action.addEventListener("click", async () => {
     if (!current) return;
-    // "Restart now" ends this process, so there is no success path to render
-    // — only a failure worth reporting. The tray item and this bar both
+    // "Restart now" ends this process, so there is no success path to render,
+    // only a failure worth reporting. The tray item and this bar both
     // survive a failed attempt, so nothing is lost either way.
     action.disabled = true;
     try {

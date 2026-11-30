@@ -1,22 +1,31 @@
-import { formatPairCode, addonInstalledSince, connectSubtitle } from "../lib/format.js";
+import { formatPairCode, addonInstalledSince, connectLead } from "../lib/format.js";
+import { ICON, el as tag, wowIcon, portrait, glyph, orb, outIcon, backIcon } from "../lib/art.js";
 
-// The install path and, when the game folders resolve to exactly one, the
-// realm all come out of the game's own files — see detect() below. Step 0
-// (Games) is where a player says which games GoldCap should keep in sync;
-// step 1 (Setup) only ever shows the pieces the games actually turned on
-// need (a realm picker for Retail, nothing at all for Forever); step 2
-// (Connect) is the pairing screen, same as before this feature existed.
+// The install path and, when the game folders resolve to exactly one, the realm all come out of
+// the game's own files (see detect() below). Step 0 (Games) is where a player says which games
+// GoldCap should keep in sync; step 1 (Setup) only shows what the games turned on need (a realm
+// picker for Retail, nothing at all for Forever); step 2 (Connect) is the pairing screen.
 const STEPS = ["Games", "Setup", "Connect"];
+
+function button(className, text) {
+  const b = tag("button", className, text);
+  b.type = "button";
+  return b;
+}
+
+function backButton() {
+  const b = button("sbtn");
+  b.append(backIcon(18), tag("span", "", "Back"));
+  return b;
+}
 
 export function render(el, ctx) {
   el.classList.add("screen-wizard");
 
-  // Fallback shape only — matches Config::default() on the Rust side. The
-  // very first thing detect() does is overwrite every one of these fields
-  // from the actually-saved config (see below), so this is only what a
-  // config load that outright fails (not "empty", an IPC error) leaves
-  // behind. Nothing here should be read as "the default a fresh wizard
-  // writes" — a fresh wizard writes whatever was already on disk.
+  // Fallback shape only, matching Config::default() on the Rust side. The very first thing
+  // detect() does is overwrite every one of these fields from the saved config (see below), so
+  // this is only what a config load that fails outright (an IPC error, not "empty") leaves
+  // behind. A fresh wizard writes whatever was already on disk.
   const draft = {
     // Empty until the game's files name it or the player picks it: never EU as a guess.
     region: "",
@@ -29,7 +38,7 @@ export function render(el, ctx) {
     launchAtStartup: false,
     companionToken: "",
   };
-  // Whether a Classic Era install was seen under either game's folder — shown disabled, not
+  // Whether a Classic Era install was seen under either game's folder: shown disabled, not
   // omitted, so a player who has it knows GoldCap saw it and left it alone on purpose.
   let classicEraFound = false;
   let realmNames = [];
@@ -40,83 +49,70 @@ export function render(el, ctx) {
   let savedRegion = "eu";
   let step = 0;
 
-  const progress = document.createElement("div");
-  progress.className = "progress";
-  for (const name of STEPS) {
-    const seg = document.createElement("span");
-    seg.className = "progress-seg";
-    seg.title = name;
-    progress.append(seg);
-  }
+  // The header over the art: the three steps as orbs, joined by bronze lines once passed.
+  const header = tag("header", "wiz-head");
+  const progress = tag("ol", "steps");
+  progress.setAttribute("aria-label", "Setup steps");
+  header.append(progress);
 
-  const head = document.createElement("div");
-  head.className = "wizard-head";
+  // The parchment: the step's heading, its lead line and its body.
+  const sheet = tag("div", "wiz-sheet parch scroll");
+  const head = tag("div");
+  const bodyEl = tag("div", "wiz-body");
+  sheet.append(head, bodyEl);
 
-  const bodyEl = document.createElement("div");
-  bodyEl.className = "wizard-body stack";
+  const nav = tag("footer", "wiz-foot");
 
-  const nav = document.createElement("div");
-  nav.className = "wizard-nav row";
-
-  el.append(
-    progress,
-    head,
-    bodyEl,
-    Object.assign(document.createElement("div"), { className: "spacer" }),
-    nav,
-  );
+  el.append(header, sheet, nav);
 
   function paintProgress() {
-    [...progress.children].forEach((seg, i) => {
-      seg.classList.toggle("done", i < step);
-      seg.classList.toggle("current", i === step);
+    const items = [];
+    STEPS.forEach((name, i) => {
+      if (i > 0) items.push(tag("li", `step-line${i <= step ? " done" : ""}`));
+      const item = tag("li", `step${i === step ? " current" : ""}`);
+      if (i === step) item.setAttribute("aria-current", "step");
+      const state = i < step ? "ok" : i === step ? "idle" : "todo";
+      item.append(orb(state, 32, i < step ? null : i + 1), tag("span", "step-name", name));
+      items.push(item);
     });
+    progress.replaceChildren(...items);
   }
 
-  // Set by setHead on every step, then focused by go() once the step has
-  // rendered — the standard wizard pattern: the keyboard cursor and a
-  // screen reader's attention both land on the new step's heading instead
-  // of falling through to <body> when nav.replaceChildren() below removes
-  // whatever button the user just activated.
+  // Set by setHead on every step, then focused by go() once the step has rendered: the keyboard
+  // cursor and a screen reader both land on the new step's heading instead of falling through to
+  // <body> when nav.replaceChildren() below removes the button the player just pressed.
   let headingEl = null;
 
   function setHead(title, sub) {
     head.replaceChildren();
-    const h = document.createElement("h1");
-    h.textContent = title;
+    const h = tag("h1", "", title);
     h.tabIndex = -1;
-    const p = document.createElement("p");
-    p.className = "muted wizard-sub";
-    p.textContent = sub;
-    head.append(h, p);
+    head.append(h);
+    if (sub) head.append(tag("p", "wiz-lead", sub));
     headingEl = h;
   }
 
-  // Bumped on every navigation, including detect()'s own — guards against a
-  // detect() still in flight (auto-detect, detectInstalls) landing after the
-  // user has already moved on some other way.
+  // Bumped on every navigation, including detect()'s own: guards against a detect() still in
+  // flight (auto-detect, detectInstalls) landing after the player has moved on some other way.
   let requestGen = 0;
 
   function go(next) {
     requestGen++;
     step = next;
-    bodyEl.classList.remove("step-in");
     render_step();
     paintProgress();
-    // render_step() runs each stepX() function synchronously up to its
-    // first await, and setHead() is always the first thing each one does —
-    // so by this point the new heading already exists in the live DOM.
+    sheet.scrollTop = 0;
+    // render_step() runs each stepX() function synchronously up to its first await, and setHead()
+    // is always the first thing each one does, so the new heading already exists here.
     headingEl?.focus();
-    requestAnimationFrame(() => bodyEl.classList.add("step-in"));
   }
 
-  // ---- detecting: runs once on entry, before any step exists -------------
+  // ---- detecting: runs once on entry, before any step exists ----
   //
-  // Everything the Games step needs to offer a choice — Retail's path and
-  // Forever's own root, found independently since the two games can live on
-  // entirely different drives — is read straight out of the filesystem.
-  // Silent throughout: a failed probe here just means the step still exists
-  // to ask the question by hand (an empty path, "Not found").
+  // Everything the Games step needs to offer a choice (Retail's path and Forever's own root,
+  // found independently since the two games can live on different drives) is read straight out
+  // of the filesystem. Silent throughout: a failed probe only means the step asks by hand (an
+  // empty path, "Not found").
   async function detect() {
     const gen = ++requestGen;
 
@@ -128,13 +124,10 @@ export function render(el, ctx) {
     }
     if (gen !== requestGen) return;
 
-    // Seed everything the wizard never asks about directly — interval,
-    // launch-at-startup, any pairing token already on disk — from what is
-    // actually saved, before anything below touches either game's path/the
-    // game toggles/region/realmSlug. Without this, a config from a previous
-    // visit that this pass reopens for (say, Retail chosen but no realm
-    // resolved yet before the player hit "Later") would have every one of
-    // these silently reset the moment it saves.
+    // Seed everything the wizard never asks about (interval, launch at startup, any pairing token
+    // on disk) from what is saved, before anything below touches the games, region or realm.
+    // Without this, a config from an earlier visit (say, Retail chosen but no realm resolved
+    // before the player pressed Later) would have all of these reset the moment it saves.
     if (config) {
       draft.intervalMinutes = config.intervalMinutes;
       draft.launchAtStartup = config.launchAtStartup;
@@ -149,7 +142,7 @@ export function render(el, ctx) {
       draft.foreverEnabled = config.foreverEnabled;
     }
 
-    // Retail and Forever are searched independently — a saved path for one wins over whatever
+    // Retail and Forever are searched independently: a saved path for one wins over whatever
     // auto-detect finds, but an unset one is filled in from the scan.
     let detected = { retailPath: "", foreverRootPath: "", classicEraFound: false };
     try {
@@ -175,19 +168,18 @@ export function render(el, ctx) {
     go(0);
   }
 
-  // A checkbox row for one game, with its OWN path and its OWN Change…/Choose folder… button —
-  // Retail and Forever are found, configured, and picked independently, since they may not even
-  // share a drive.
+  // A game's card on the parchment: its checkbox, portrait and words, and under them its OWN path
+  // and its OWN folder button. Retail and Forever are found, set and picked apart, since they may
+  // not even share a drive.
   function gameFolderRow(opts) {
-    const { title, subtitle, path, checked, onToggle, onChange } = opts;
+    const { game, title, subtitle, path, checked, onToggle, onChange } = opts;
 
-    const row = document.createElement("div");
-    row.className = "card stack game-choice";
+    const row = tag("div", "leaf");
 
-    const top = document.createElement("label");
-    top.className = "checkbox-row";
+    const top = tag("label", "check-row");
     const box = document.createElement("input");
     box.type = "checkbox";
+    box.className = "cb";
     box.checked = checked;
     box.addEventListener("change", () => {
       // A game with no folder yet is ticked by picking its folder: the picker turns it on.
@@ -199,79 +191,73 @@ export function render(el, ctx) {
       }
       onToggle(box.checked);
     });
-    const body = document.createElement("div");
-    body.className = "stage-body";
-    const t = document.createElement("span");
-    t.className = "stage-title";
-    t.textContent = title;
-    const sub = document.createElement("span");
-    sub.className = "muted";
-    sub.textContent = subtitle;
-    body.append(t, sub);
-    top.append(box, body);
+    const words = tag("span", "grow");
+    words.style.cssText = "display:flex;flex-direction:column";
+    words.append(tag("span", "leaf-title", title), tag("span", "leaf-sub", subtitle));
+    top.append(box, portrait(game, 40, !checked), words);
 
-    const pathRow = document.createElement("div");
-    pathRow.className = "row";
-    const pathLabel = document.createElement("span");
-    pathLabel.className = "mono muted path-text";
-    pathLabel.textContent = path || "Not found";
-    const pathSpacer = document.createElement("span");
-    pathSpacer.className = "spacer";
-    const change = document.createElement("button");
-    change.className = "btn btn-sm";
-    change.type = "button";
-    change.textContent = path ? "Change…" : "Choose folder…";
+    const pathRow = tag("div", "leaf-path");
+    if (path) {
+      pathRow.append(tag("span", "mono path-text", path));
+    } else {
+      const missing = tag("span", "not-found");
+      missing.append(glyph("broken", 16, "#6b1d0f"), tag("span", "", "Not found"));
+      pathRow.append(missing);
+    }
+    const change = button("sbtn", path ? "Change folder" : "Choose folder");
     change.addEventListener("click", async () => {
       try {
         await onChange();
       } catch (e) {
-        ctx.toast(String(e), true);
+        opts.onError(String(e));
       }
     });
-    pathRow.append(pathLabel, pathSpacer, change);
+    pathRow.append(change);
 
     row.append(top, pathRow);
     return row;
   }
 
-  // Classic Era: shown, not omitted, specifically disabled so a player who
-  // has it installed knows GoldCap saw it and left it alone on purpose.
+  // Classic Era: shown, not omitted, and disabled, so a player who has it knows GoldCap saw it and
+  // left it alone on purpose.
   function unsupportedGameRow(title, subtitle) {
-    const row = document.createElement("div");
-    row.className = "checkbox-row card muted";
+    const row = tag("div", "leaf dashed");
     const box = document.createElement("input");
     box.type = "checkbox";
+    box.className = "cb";
     box.disabled = true;
     box.setAttribute("aria-label", title);
-    const body = document.createElement("div");
-    body.className = "stage-body";
-    const t = document.createElement("span");
-    t.textContent = title;
-    const sub = document.createElement("span");
-    sub.className = "muted";
-    sub.textContent = subtitle;
-    body.append(t, sub);
-    row.append(box, body);
+    const words = tag("span", "grow");
+    words.style.cssText = "display:flex;flex-direction:column;opacity:0.8";
+    words.append(tag("span", "leaf-title", title), tag("span", "leaf-sub", subtitle));
+    row.append(box, portrait("classic", 40, true), words);
     return row;
   }
 
-  // ---- step 0: which games ------------------------------------------------
+  // A line on the parchment with the round "i" in front.
+  function infoNote(text) {
+    const p = tag("p", "wiz-note");
+    p.append(glyph("info", 16, "#24170a"), tag("span", "", text));
+    return p;
+  }
+
+  // ---- step 0: which games ----
 
   function stepGames() {
     setHead("Which WoW do you play?", "Each game gets its own folder. Pick the ones GoldCap should keep in sync.");
     bodyEl.replaceChildren();
 
-    const list = document.createElement("div");
-    list.className = "stack";
+    const list = tag("div", "wiz-body");
+    list.style.marginTop = "0";
 
-    const hint = document.createElement("p");
-    hint.className = "muted wizard-hint";
-    hint.textContent = "Only WoW: Forever? Leave Retail off, there is nothing else to set up.";
+    const hint = infoNote("Only WoW: Forever? Leave Retail off, there is nothing else to set up.");
+    // Why a folder pick did not work (no game under it), on the page rather than in a toast.
+    const problem = tag("div");
 
-    const next = document.createElement("button");
-    next.className = "btn btn-primary";
-    next.type = "button";
-    next.textContent = "Next →";
+    const next = button("rbtn", "Next");
+    function showProblem(text) {
+      problem.replaceChildren(infoNote(text));
+    }
 
     function paintNext() {
       next.disabled =
@@ -285,6 +271,8 @@ export function render(el, ctx) {
 
       list.append(
         gameFolderRow({
+          game: "forever",
+          onError: showProblem,
           title: "WoW: Forever",
           subtitle: "Everyone's prices after your first scan; paired, it shares yours too",
           path: draft.foreverRootPath,
@@ -296,6 +284,7 @@ export function render(el, ctx) {
           onChange: async () => {
             const picked = await ctx.api.pickForeverRoot();
             if (!picked) return;
+            problem.replaceChildren();
             draft.foreverRootPath = picked;
             draft.foreverEnabled = true;
             paintGames();
@@ -305,6 +294,8 @@ export function render(el, ctx) {
 
       list.append(
         gameFolderRow({
+          game: "retail",
+          onError: showProblem,
           title: "Retail",
           subtitle: "Realm prices, ledger",
           path: draft.wowRetailPath,
@@ -316,6 +307,7 @@ export function render(el, ctx) {
           onChange: async () => {
             const picked = await ctx.api.pickWowPath();
             if (!picked) return;
+            problem.replaceChildren();
             draft.wowRetailPath = picked;
             draft.retailEnabled = true;
             paintGames();
@@ -334,28 +326,22 @@ export function render(el, ctx) {
 
     next.addEventListener("click", () => go(1));
 
-    bodyEl.append(list, hint);
-    nav.replaceChildren(Object.assign(document.createElement("div"), { className: "spacer" }), next);
+    bodyEl.append(list, problem, hint);
+    nav.replaceChildren(next);
 
     paintGames();
   }
 
-  // ---- step 1: your games, set up -----------------------------------------
+  // ---- step 1: your games, set up ----
 
   function stepSetup() {
     setHead("Your games, set up", "");
     bodyEl.replaceChildren();
 
-    const back = document.createElement("button");
-    back.className = "btn btn-ghost";
-    back.type = "button";
-    back.textContent = "← Back";
+    const back = backButton();
     back.addEventListener("click", () => go(0));
 
-    const next = document.createElement("button");
-    next.className = "btn btn-primary";
-    next.type = "button";
-    next.textContent = "Connect to goldcap.gg →";
+    const next = button("rbtn", "Connect to goldcap.gg");
 
     function paintNext() {
       next.disabled = draft.retailEnabled && (!draft.region || draft.realmSlug.trim() === "");
@@ -363,20 +349,13 @@ export function render(el, ctx) {
     next.disabled = true;
 
     if (draft.retailEnabled) {
-      const card = document.createElement("div");
-      card.className = "card stack";
+      const card = tag("div", "leaf");
+      card.style.gap = "8px";
 
-      const head = document.createElement("div");
-      head.className = "row";
-      const title = document.createElement("span");
-      title.className = "stage-title";
-      title.textContent = "Retail";
-      const headSpacer = document.createElement("span");
-      headSpacer.className = "spacer";
-      const per = document.createElement("span");
-      per.className = "muted";
-      per.textContent = "prices come per realm";
-      head.append(title, headSpacer, per);
+      const head = tag("div", "row");
+      const per = tag("span", "leaf-sub", "prices come per realm");
+      per.style.fontStyle = "italic";
+      head.append(portrait("retail", 40), tag("span", "leaf-title grow", "Retail"), per);
 
       const regionLabel = document.createElement("label");
       regionLabel.className = "label";
@@ -392,9 +371,7 @@ export function render(el, ctx) {
       region.add(new Option("TW", "tw"));
       region.value = draft.region;
 
-      const regionHint = document.createElement("p");
-      regionHint.className = "muted wizard-hint";
-      regionHint.textContent = "Your game files do not say which region you play on. Pick it here.";
+      const regionHint = tag("p", "leaf-note", "Your game files do not say which region you play on. Pick it here.");
       regionHint.hidden = true;
 
       const realmLabel = document.createElement("label");
@@ -405,8 +382,11 @@ export function render(el, ctx) {
       realm.className = "field";
       realm.id = "wizard-realm";
 
-      const resolved = document.createElement("p");
-      resolved.className = "mono resolved";
+      // The realm's slug once goldcap.gg has matched the name, with the way to type one instead.
+      const resolved = tag("div", "resolved");
+      const resolvedMark = glyph("ok", 16, "#1f6b3c");
+      const resolvedSlug = tag("span", "mono");
+      resolved.append(resolvedMark, resolvedSlug);
 
       const manual = document.createElement("input");
       manual.id = "wizard-realm-slug";
@@ -415,20 +395,18 @@ export function render(el, ctx) {
       manual.setAttribute("aria-label", "Realm slug");
       manual.hidden = true;
 
-      const manualToggle = document.createElement("button");
-      manualToggle.className = "link";
-      manualToggle.type = "button";
-      manualToggle.textContent = "enter the slug manually";
+      const manualToggle = button("lbtn", "Type the slug instead");
+      resolved.append(manualToggle);
 
       function paintResolved() {
         const ok = draft.realmSlug.trim() !== "";
-        resolved.textContent = ok ? `→ ${draft.realmSlug}` : "";
+        resolvedSlug.textContent = ok ? draft.realmSlug : "";
+        resolvedMark.style.visibility = ok ? "visible" : "hidden";
         paintNext();
       }
 
-      // Bumped by anything that supersedes an in-flight lookup — the same
-      // discipline the old realm step used, so a slow resolve can never
-      // land after the user has picked something else and overwrite it.
+      // Bumped by anything that supersedes a lookup in flight, so a slow resolve can never land
+      // after the player has picked something else and overwrite it.
       let realmRequest = 0;
 
       async function resolveSelected() {
@@ -495,28 +473,23 @@ export function render(el, ctx) {
         manual.focus();
       });
 
-      card.append(head, regionLabel, region, regionHint, realmLabel, realm, resolved, manualToggle, manual);
+      const regionBlock = tag("div", "field-block");
+      regionBlock.append(regionLabel, region, regionHint);
+      const realmBlock = tag("div", "field-block");
+      realmBlock.append(realmLabel, realm, resolved, manual);
+      card.append(head, regionBlock, realmBlock);
       bodyEl.append(card);
       loadRealms();
     }
 
     if (draft.foreverEnabled) {
-      const card = document.createElement("div");
-      card.className = "card stack";
-      const head = document.createElement("div");
-      head.className = "row";
-      const title = document.createElement("span");
-      title.className = "stage-title";
-      title.textContent = "WoW: Forever";
-      const headSpacer = document.createElement("span");
-      headSpacer.className = "spacer";
-      const ready = document.createElement("span");
-      ready.className = "muted";
-      ready.textContent = "ready";
-      head.append(title, headSpacer, ready);
-      const body = document.createElement("p");
-      body.textContent =
-        "Nothing to pick. Each scan says which server and faction it is from, and its prices go to that market.";
+      const card = tag("div", "leaf");
+      const head = tag("div", "row");
+      const ready = tag("span", "leaf-sub disp");
+      ready.style.cssText = "display:flex;align-items:center;gap:4px;font-weight:600";
+      ready.append(glyph("ok", 16, "#1f6b3c"), tag("span", "", "ready"));
+      head.append(portrait("forever", 40), tag("span", "leaf-title grow", "WoW: Forever"), ready);
+      const body = tag("p", "leaf-sub", "Nothing to pick. Each scan says which server and faction it is from, and its prices go to that market.");
       card.append(head, body);
       bodyEl.append(card);
     }
@@ -533,30 +506,36 @@ export function render(el, ctx) {
       go(2);
     });
 
-    nav.replaceChildren(back, Object.assign(document.createElement("div"), { className: "spacer" }), next);
+    nav.replaceChildren(back, next);
     paintNext();
   }
 
-  // ---- step 2: connect ----------------------------------------------------
+  // ---- step 2: connect ----
 
   function stepConnect() {
-    setHead("Connect to goldcap.gg?", connectSubtitle(draft));
+    setHead("Connect to goldcap.gg?", connectLead(draft));
     bodyEl.replaceChildren();
 
-    // Whichever way this step was reached, draft is already saved (Setup's
-    // Next above saves before calling go(2)) — the sync itself waits for
-    // finish() below, once the user actually leaves (Pair or Later).
+    // Whichever way this step was reached, draft is already saved (Setup's Next saves before
+    // go(2)); the sync itself waits for finish() below, once the player leaves (Pair or Later).
 
-    const back = document.createElement("button");
-    back.className = "btn btn-ghost";
-    back.type = "button";
-    back.textContent = "← Back";
+    const back = backButton();
     back.addEventListener("click", () => go(1));
 
-    const open = document.createElement("button");
-    open.className = "btn";
-    open.type = "button";
-    open.textContent = "Open goldcap.gg/account ↗";
+    // What pairing adds, one tile each.
+    const tiles = tag("div", "tiles");
+    tiles.style.marginTop = "0";
+    const tile = (icon, text) => {
+      const t = tag("div", "tile");
+      t.append(wowIcon(icon, 36), tag("span", "", text));
+      return t;
+    };
+    if (draft.foreverEnabled) tiles.append(tile(ICON.scan, "Your WoW: Forever scans, shared"));
+    tiles.append(tile(ICON.ledger, "Your sales as profit on the site"));
+
+    const open = button("sbtn");
+    open.style.alignSelf = "flex-start";
+    open.append(tag("span", "", "Open goldcap.gg/account"), outIcon(14));
     open.addEventListener("click", () => ctx.api.openAccountPage().catch((e) => ctx.toast(String(e), true)));
 
     const label = document.createElement("label");
@@ -573,12 +552,9 @@ export function render(el, ctx) {
     code.addEventListener("input", () => {
       const raw = code.value;
       const caret = code.selectionStart ?? raw.length;
-      // Reassigning `.value` below would otherwise fling the caret to the
-      // end on every keystroke — fine for typing or pasting the code
-      // straight through, but it makes correcting a mid-string typo
-      // impossible. Re-derive the caret position from how many surviving
-      // (alnum) characters sit before it, plus the hyphen formatPairCode
-      // may insert at position 4.
+      // Reassigning `.value` below would fling the caret to the end on every keystroke, which
+      // makes correcting a typo mid-code impossible. Re-derive the caret from how many letters
+      // and digits sit before it, plus the hyphen formatPairCode may insert at position 4.
       const kept = raw.slice(0, caret).replace(/[^A-Za-z0-9]/g, "").length;
       code.value = formatPairCode(raw);
       const pos = Math.min(kept > 4 ? kept + 1 : kept, code.value.length);
@@ -586,27 +562,19 @@ export function render(el, ctx) {
       pair.disabled = code.value.length < 9;
     });
 
-    const hint = document.createElement("p");
-    hint.className = "muted wizard-hint";
-    hint.textContent = "Sign in on goldcap.gg with Discord or Battle.net, press Show pairing code and type it here. The code is valid for 15 minutes.";
+    const hint = tag("p", "leaf-sub", "Sign in on goldcap.gg with Discord or Battle.net, press Show pairing code and type it here. The code is valid for 15 minutes.");
 
-    const pair = document.createElement("button");
-    pair.className = "btn btn-primary";
-    pair.type = "button";
-    pair.textContent = "Pair";
+    const pair = button("rbtn", "Pair");
     pair.disabled = true;
 
-    const later = document.createElement("button");
-    later.className = "btn";
-    later.type = "button";
-    later.textContent = "Later";
+    const later = button("sbtn", "Later");
 
     async function finish() {
       try {
         await ctx.api.syncNow();
       } catch {
-        // The Status screen reports a failed sync properly; nothing useful to
-        // add here, and it must not block leaving the wizard.
+        // The Status screen reports a failed sync properly; nothing to add here, and it must not
+        // block leaving the wizard.
       }
       // The addon goes in now, where this install has none, instead of at the next scheduled look.
       try {
@@ -632,10 +600,12 @@ export function render(el, ctx) {
     });
     later.addEventListener("click", finish);
 
-    bodyEl.append(open, label, code, hint);
+    const codeBlock = tag("div", "field-block");
+    codeBlock.append(label, code, hint);
+    bodyEl.append(tiles, open, codeBlock);
     // "Later" in either game: unpaired, prices still come (WoW: Forever's after the first auction
     // house scan); pairing adds the player's own scans and sales.
-    nav.replaceChildren(back, later, Object.assign(document.createElement("div"), { className: "spacer" }), pair);
+    nav.replaceChildren(back, later, pair);
   }
 
   function render_step() {
