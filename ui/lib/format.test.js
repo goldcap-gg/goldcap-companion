@@ -6,16 +6,22 @@ import {
   nextSyncLine,
   groupDigits,
   formatPairCode,
-  gameLine,
-  foreverScanLine,
-  foreverCrowdLine,
+  statusHero,
+  heroSub,
+  retailWhere,
+  retailRows,
+  foreverRegion,
+  foreverScanRow,
+  foreverCrowdRow,
+  foreverReloadLine,
+  gearLine,
   foreverMarketLine,
   foreverImpactLines,
   foreverPairLine,
   foreverNextStep,
-  foreverHeroPhrase,
   regionHintLine,
-  connectSubtitle,
+  connectLead,
+  accountState,
   addonCard,
   addonInstalledSince,
   foreverRootPatch,
@@ -60,7 +66,7 @@ test("countdown switches to hours past 90 minutes", () => {
 });
 
 test("groupDigits uses thin separators", () => {
-  // U+2009 THIN SPACE, spelled out — a literal space here would pass in the
+  // U+2009 THIN SPACE, spelled out: a literal space here would pass in the
   // editor and fail in the runner.
   assert.equal(groupDigits(142), "142");
   assert.equal(groupDigits(1245300), "1\u2009245\u2009300");
@@ -76,43 +82,6 @@ test("formatPairCode upper-cases and hyphenates as you type", () => {
 
 test("formatPairCode drops junk and caps the length", () => {
   assert.equal(formatPairCode("ab cd!12 34xyz"), "ABCD-1234");
-});
-
-test("gameLine: retail says only where it is", () => {
-  assert.equal(gameLine({ folder: "_retail_", game: "retail" }, 1000), "Retail · _retail_");
-});
-
-test("gameLine: Forever says what was sent, what came back and anything the player must do", () => {
-  const now = 1_790_000_000;
-  assert.equal(
-    gameLine({ folder: "_classic_beta_", game: "forever", lastSentAt: now - 300, crowdItems: 1974, crowdTs: now - 600,
-      note: "Link Battle.net on goldcap.gg for your scans to count in public prices" }, now),
-    "WoW: Forever · _classic_beta_ · scan sent 5 min ago · 1 974 prices from players, 10 min ago · Link Battle.net on goldcap.gg for your scans to count in public prices",
-  );
-  assert.equal(gameLine({ folder: "_classic_beta_", game: "forever" }, now), "WoW: Forever · _classic_beta_ · no scan sent yet");
-});
-
-test("gameLine: another game is named and left alone", () => {
-  assert.equal(gameLine({ folder: "_ptr_", game: "other" }, 1), "_ptr_ · not used");
-});
-
-test("foreverScanLine reports the last scan's age and item count", () => {
-  const now = 1_790_000_000;
-  assert.equal(
-    foreverScanLine({ lastSentAt: now - 300, sentItems: 1974 }, now),
-    "Scan uploaded 5 min ago · 1 974 items",
-  );
-  assert.equal(foreverScanLine({ lastSentAt: now - 300 }, now), "Scan uploaded 5 min ago");
-  assert.equal(foreverScanLine({}, now), "No scan uploaded yet");
-});
-
-test("foreverCrowdLine is empty until something has actually been written", () => {
-  const now = 1_790_000_000;
-  assert.equal(foreverCrowdLine({}, now), "");
-  assert.equal(
-    foreverCrowdLine({ crowdWrittenAt: now - 60 }, now),
-    "Crowd prices written to the addon 1 min ago",
-  );
 });
 
 test("foreverMarketLine joins realm and faction, or says nothing yet", () => {
@@ -188,7 +157,7 @@ const line = (over) => ({
 
 test("addonCard: managed says when the Companion last updated it", () => {
   const c = addonCard(line({ updatedAt: NOW - 240, lastChange: "updated" }), NOW);
-  assert.equal(c.title, "Retail · GoldCap addon 0.22.0");
+  assert.equal(c.version, "0.22.0");
   assert.equal(c.detail, "Kept up to date by the Companion. Updated 4 min ago.");
   assert.equal(c.tone, "ok");
   assert.equal(c.action, undefined);
@@ -204,7 +173,7 @@ test("addonCard: foreign says another app or a manual install looks after it", (
     line({ kind: "foreign", game: "forever", folder: "_classic_beta_", installedVersion: "0.21.0", availableVersion: "0.21.0" }),
     NOW,
   );
-  assert.equal(c.title, "WoW: Forever · GoldCap addon 0.21.0");
+  assert.equal(c.version, "0.21.0");
   assert.equal(c.detail, "Another app or a manual install looks after GoldCap here, so the Companion leaves it alone.");
 });
 
@@ -228,14 +197,14 @@ test("addonCard: a foreign copy with no readable version has no button and says 
 
 test("addonCard: taken over names the installed version", () => {
   const c = addonCard(line({ kind: "takenOver", installedVersion: "0.21.0" }), NOW);
-  assert.equal(c.title, "Retail · GoldCap addon 0.21.0");
+  assert.equal(c.version, "0.21.0");
   assert.equal(c.detail, "The Companion will update it with the next release.");
   assert.equal(c.action, undefined);
 });
 
 test("addonCard: waiting names the version that is ready", () => {
   const c = addonCard(line({ kind: "waiting", installedVersion: null, availableVersion: "0.23.0" }), NOW);
-  assert.equal(c.title, "Retail · GoldCap addon");
+  assert.equal(c.version, "");
   assert.equal(c.detail, "Addon 0.23.0 is ready, it installs when you close the game.");
 });
 
@@ -305,12 +274,9 @@ test("foreverPairLine: nothing once paired; unpaired, prices still come and pair
   assert.match(foreverPairLine({ lastScanAt: NOW - 600 }, false), /^goldcap\.gg does not know your auction house yet/);
 });
 
-test("connectSubtitle: with WoW: Forever on, pairing shares the scans and prices come without it", () => {
-  assert.equal(
-    connectSubtitle({ foreverEnabled: true, retailEnabled: false }),
-    "Pairing shares your WoW: Forever scans and shows your sales as profit on the site. Everyone's prices come without it.",
-  );
-  assert.equal(connectSubtitle({ foreverEnabled: false, retailEnabled: true }), "So your sales show up as profit on the site.");
+test("connectLead: prices come without pairing, in either game", () => {
+  assert.equal(connectLead({ foreverEnabled: true }), "Everyone's prices come without it. Pairing adds:");
+  assert.equal(connectLead({ foreverEnabled: false }), "Prices come without it. Pairing adds:");
 });
 
 test("foreverNextStep: the one thing to do in game, until a scan is on disk (unpaired) or sent (paired)", () => {
@@ -322,22 +288,157 @@ test("foreverNextStep: the one thing to do in game, until a scan is on disk (unp
   assert.equal(foreverNextStep({ skipped: "Your last scan has no realm name" }, false), null);
 });
 
-test("foreverHeroPhrase: a scan that was not sent outranks waiting and everything works", () => {
-  const skipped = { skipped: "Your last scan has no realm name, so it was not sent. Update the GoldCap addon." };
-  const paired = { paired: true, retailEnabled: false };
-  const unpaired = { paired: false, retailEnabled: false };
-  assert.equal(foreverHeroPhrase([{}], paired), "Waiting for your first scan");
-  assert.equal(foreverHeroPhrase([skipped], paired), "Your last WoW: Forever scan was not sent");
-  assert.equal(foreverHeroPhrase([{ ...skipped, lastSentAt: NOW }], paired), "Your last WoW: Forever scan was not sent");
-  assert.equal(foreverHeroPhrase([skipped], { paired: true, retailEnabled: true }), "Your last WoW: Forever scan was not sent");
-  assert.equal(foreverHeroPhrase([{ lastSentAt: NOW }], paired), "Everything works");
-  assert.equal(foreverHeroPhrase([{ ...skipped, unauthorized: true }], paired), "WoW: Forever needs attention");
-  assert.equal(foreverHeroPhrase([], { paired: true, retailEnabled: true }), "Everything works");
-  // Unpaired: everyone's prices in the addon is working, not "pair to send".
-  assert.equal(foreverHeroPhrase([{}], unpaired), "Waiting for your first scan");
-  assert.equal(foreverHeroPhrase([{ lastScanAt: NOW, crowdWrittenAt: NOW }], unpaired), "Everything works");
-  assert.equal(foreverHeroPhrase([{ lastScanAt: NOW }], unpaired), "Waiting for prices for your auction house");
-  assert.equal(foreverHeroPhrase([skipped], unpaired), "Your last WoW: Forever scan was not sent");
+const okStage = (at) => ({ state: "ok", at, detail: "Fetched from goldcap.gg", error: null });
+const snap = (over) => ({
+  configured: true, paired: true, retailEnabled: false, foreverEnabled: true, region: "eu",
+  pairingRefused: false, siteUnreachable: false, syncing: false, nextTickAt: NOW + 1560,
+  prices: okStage(NOW - 240), addon: okStage(NOW - 240), ledger: { ...okStage(NOW - 240), detail: "142 rows sent" },
+  games: [], ...over,
+});
+const fg = (over) => ({ folder: "_forever_", game: "forever", ...over });
+
+test("statusHero: a scan that was not sent outranks waiting and everything works", () => {
+  const skipped = fg({ skipped: "Your last scan has no realm name, so it was not sent. Update the GoldCap addon." });
+  assert.deepEqual(statusHero(snap({ games: [fg({})] })), { state: "idle", title: "Waiting for your first scan" });
+  assert.deepEqual(statusHero(snap({ games: [skipped] })), { state: "broken", title: "Your last WoW: Forever scan was not sent" });
+  assert.equal(statusHero(snap({ games: [{ ...skipped, lastSentAt: NOW }] })).title, "Your last WoW: Forever scan was not sent");
+  assert.equal(statusHero(snap({ retailEnabled: true, games: [skipped] })).title, "Your last WoW: Forever scan was not sent");
+  assert.deepEqual(statusHero(snap({ games: [fg({ lastSentAt: NOW })] })), { state: "ok", title: "Everything works" });
+  assert.equal(statusHero(snap({ retailEnabled: true, games: [] })).title, "Everything works");
+});
+
+test("statusHero: unpaired, everyone's prices in the addon is working, not a request to pair", () => {
+  const unpaired = { paired: false };
+  assert.equal(statusHero(snap({ ...unpaired, games: [fg({})] })).title, "Waiting for your first scan");
+  assert.equal(statusHero(snap({ ...unpaired, games: [fg({ lastScanAt: NOW, crowdWrittenAt: NOW })] })).title, "Everything works");
+  assert.equal(statusHero(snap({ ...unpaired, games: [fg({ lastScanAt: NOW })] })).title, "Waiting for prices for your auction house");
+});
+
+test("statusHero: a refused pairing comes first and is named as one", () => {
+  const s = snap({ retailEnabled: true, pairingRefused: true, prices: { state: "broken", at: null, detail: "x", error: null } });
+  assert.deepEqual(statusHero(s), { state: "broken", title: "Pairing refused" });
+});
+
+test("statusHero: Retail's earliest broken stage, then its earliest waiting one", () => {
+  const broken = { state: "broken", at: null, detail: "x", error: null };
+  const waiting = { state: "notConnected", at: null, detail: "x", error: null };
+  assert.equal(statusHero(snap({ retailEnabled: true, addon: broken, ledger: broken })).title, "The addon is not receiving prices");
+  assert.deepEqual(statusHero(snap({ retailEnabled: true, ledger: waiting })), { state: "idle", title: "Prices are flowing" });
+  // Retail off: its stages say nothing, whatever they hold.
+  assert.equal(statusHero(snap({ prices: broken, games: [fg({ lastSentAt: NOW })] })).title, "Everything works");
+});
+
+test("statusHero: a Forever scan waiting for goldcap.gg is waiting, not working", () => {
+  assert.deepEqual(statusHero(snap({ games: [fg({ lastSentAt: NOW - 600, scanWaits: true })] })), { state: "idle", title: "Your scan waits for goldcap.gg" });
+});
+
+test("statusHero: a game turned off is not judged", () => {
+  assert.equal(statusHero(snap({ foreverEnabled: false, retailEnabled: true, games: [fg({ skipped: "x" })] })).title, "Everything works");
+});
+
+test("statusHero: before setup, says so", () => {
+  assert.deepEqual(statusHero(snap({ configured: false })), { state: "idle", title: "Not set up yet" });
+});
+
+test("heroSub: syncing, a refusal, an unreachable site, else the next sync", () => {
+  assert.equal(heroSub(snap({}), NOW), "Next sync in 26 min");
+  assert.equal(heroSub(snap({ syncing: true, siteUnreachable: true }), NOW), "Syncing now");
+  assert.equal(heroSub(snap({ pairingRefused: true }), NOW), "Prices still come. Your scans and sales wait on this computer.");
+  assert.equal(heroSub(snap({ siteUnreachable: true, nextTickAt: NOW + 60 }), NOW), "goldcap.gg can't be reached. Trying again in 1 min.");
+  assert.equal(heroSub(snap({ siteUnreachable: true, nextTickAt: NOW - 1 }), NOW), "goldcap.gg can't be reached. Trying again soon.");
+});
+
+test("retailWhere: the realm's own name, never its slug", () => {
+  assert.equal(retailWhere({ region: "eu", realmSlug: "tarren-mill", realmName: "Tarren Mill" }), "Tarren Mill · EU");
+  assert.equal(retailWhere({ region: "eu", realmSlug: "", realmAuto: true, realmName: null }), "Your last played realm · EU");
+  assert.equal(retailWhere({ region: "us", realmSlug: "area-52", realmAuto: false }), "Your pinned realm · US");
+});
+
+test("retailRows: items and age when fine, the reason under a broken row", () => {
+  const ok = retailRows(snap({ retailEnabled: true, marketItems: 9439 }), NOW);
+  assert.deepEqual(ok.map((r) => [r.label, r.value, r.mark]), [
+    ["Prices from goldcap.gg", "9 439 items · 4 min ago", "ok"],
+    ["Written to the addon", "4 min ago", "ok"],
+    ["Ledger to the site", "142 rows sent · 4 min ago", "ok"],
+  ]);
+  const offline = retailRows(snap({
+    retailEnabled: true,
+    prices: { state: "broken", at: NOW - 7200, detail: "Could not reach goldcap.gg", error: "timed out after 60 s" },
+    ledger: { state: "notConnected", at: NOW - 7200, detail: "8 rows wait for goldcap.gg", error: null },
+  }), NOW);
+  assert.deepEqual(offline[0], { key: "prices", label: "Prices from goldcap.gg", mark: "broken", value: "Could not reach goldcap.gg", note: "timed out after 60 s · last prices 2 h ago" });
+  assert.equal(offline[2].value, "8 rows wait for goldcap.gg", "a waiting row carries no age");
+  assert.equal(offline[2].mark, "idle");
+});
+
+test("foreverRegion: the market's own region, else EU", () => {
+  assert.equal(foreverRegion({ market: "us-beta-classic-beta-pve-2-horde" }), "us");
+  assert.equal(foreverRegion({ market: "eu-thunderfury-horde" }), "eu");
+  assert.equal(foreverRegion({}), "eu");
+  assert.equal(foreverRegion({ market: "zz-x" }), "eu");
+});
+
+test("foreverScanRow: refused, not sent, waiting, kept home, uploaded", () => {
+  assert.deepEqual(foreverScanRow(fg({ unauthorized: true, lastSentAt: NOW }), true, NOW), { label: "Scan not uploaded", value: "pairing refused", mark: "broken", note: "" });
+  assert.equal(foreverScanRow(fg({ skipped: "why" }), true, NOW).note, "why");
+  assert.equal(foreverScanRow(fg({ scanWaits: true, lastSentAt: NOW }), true, NOW).value, "waits for goldcap.gg");
+  assert.equal(foreverScanRow(fg({ lastScanAt: NOW }), false, NOW).value, "stay on this computer");
+  assert.equal(foreverScanRow(fg({ lastSentAt: NOW - 720, sentItems: 2310 }), true, NOW).value, "2 310 items · 12 min ago");
+  assert.equal(foreverScanRow(fg({}), true, NOW).label, "No scan uploaded yet");
+});
+
+test("foreverCrowdRow: everyone's prices, never crowd prices", () => {
+  assert.deepEqual(foreverCrowdRow(fg({ crowdWrittenAt: NOW - 60 }), NOW), { label: "Everyone's prices written to the addon", value: "1 min ago", mark: "ok" });
+  assert.equal(foreverCrowdRow(fg({}), NOW).value, "after your first scan");
+  assert.equal(foreverCrowdRow(fg({ lastScanAt: NOW }), NOW).value, "once goldcap.gg knows your auction house");
+});
+
+test("foreverReloadLine: said only while the addon carries something the game has not loaded", () => {
+  assert.equal(foreverReloadLine(fg({})), "");
+  assert.match(foreverReloadLine(fg({ reloadForPrices: true })), /next \/reload or login\.$/);
+});
+
+test("gearLine: Pro says how many pieces went into the addon and when", () => {
+  const gear = (over) => fg({ gear: { state: "pro", items: 37, writtenAt: NOW - 120, fetchedAt: NOW - 120, ...over } });
+  assert.deepEqual(gearLine(gear({}), true, NOW), { kind: "pro", text: "37 pieces today, sent to the addon 2 min ago" });
+  assert.equal(gearLine(gear({ items: 1 }), true, NOW).text, "1 piece today, sent to the addon 2 min ago");
+  assert.equal(gearLine(gear({ items: 0 }), true, NOW).text, "Nothing on today's list, sent to the addon 2 min ago");
+  assert.deepEqual(gearLine(gear({ state: "kept", fetchedAt: NOW - 7200 }), true, NOW), { kind: "pro", text: "37 pieces, kept in the addon from 2 h ago" });
+});
+
+test("gearLine: without Pro a quiet line, and every other answer a plain row", () => {
+  const gear = (state) => fg({ gear: { state, items: null, writtenAt: null, fetchedAt: null } });
+  assert.deepEqual(gearLine(gear("notPro"), true, NOW), { kind: "free" });
+  assert.deepEqual(gearLine(gear("unpaired"), true, NOW), { kind: "row", value: "waits for the pairing" });
+  assert.equal(gearLine(gear("noList"), true, NOW).kind, "row");
+  assert.equal(gearLine(gear("failed"), true, NOW).kind, "row");
+  // Not asked for: nothing until prices come, then the quiet line when unpaired.
+  assert.equal(gearLine(fg({}), true, NOW), null);
+  assert.equal(gearLine(fg({}), false, NOW), null);
+  assert.deepEqual(gearLine(fg({ crowdWrittenAt: NOW }), false, NOW), { kind: "free" });
+  assert.equal(gearLine(fg({ crowdWrittenAt: NOW }), true, NOW), null);
+});
+
+test("accountState: a refused pairing never reads as paired", () => {
+  assert.equal(accountState(true, false).text, "Paired. Your ledger uploads on every sync.");
+  assert.equal(accountState(true, true).tone, "broken");
+  assert.match(accountState(true, true).text, /^Pairing refused\./);
+  assert.doesNotMatch(accountState(true, true).text, /^Paired/);
+  assert.match(accountState(false, false).text, /^Not paired\./);
+});
+
+test("no line the window shows ends in an ellipsis or carries a dash it should not", () => {
+  const lines = [
+    heroSub(snap({ siteUnreachable: true, nextTickAt: NOW + 60 }), NOW),
+    foreverReloadLine(fg({ reloadForPrices: true })),
+    foreverNextStep(fg({}), true),
+    foreverPairLine(fg({}), false),
+    accountState(false, false).text,
+    accountState(true, true).text,
+    connectLead({ foreverEnabled: true }),
+    ...retailRows(snap({ retailEnabled: true, marketItems: 9439 }), NOW).map((r) => r.value),
+  ];
+  for (const text of lines) assert.doesNotMatch(text, /[\u2026\u2013\u2014]/, text);
 });
 
 test("an overdue schedule reads as syncing soon, not as due", () => {

@@ -8,13 +8,13 @@ export const getConfig = () => invoke("get_config");
 export const saveConfig = (config) => invoke("save_config", { config });
 export const getStatus = () => invoke("get_status");
 export const syncNow = () => invoke("sync_now");
-/** The one setup-complete rule, computed in Rust — see config.rs's `is_complete`. */
+/** The one setup-complete rule, computed in Rust: see config.rs's `is_complete`. */
 export const setupComplete = () => invoke("setup_complete");
-/** Retail's exact `_retail_` folder — auto-detect and the folder picker. */
+/** Retail's exact `_retail_` folder: auto-detect and the folder picker. */
 export const detectWowPath = () => invoke("detect_wow_path");
 export const pickWowPath = () => invoke("pick_wow_path");
 /**
- * Retail's path and Forever's own root, found independently (they may sit on different drives) —
+ * Retail's path and Forever's own root, found independently (they may sit on different drives),
  * plus whether a Classic Era install was seen under either one.
  */
 export const detectInstalls = () => invoke("detect_installs");
@@ -31,6 +31,8 @@ export const listRegionRealms = (region) => invoke("list_region_realms", { regio
 export const pairWithCode = (code) => invoke("pair_with_code", { code });
 export const unpair = () => invoke("unpair");
 export const openAccountPage = () => invoke("open_account_page");
+/** The Blue and purple gear list on goldcap.gg for a region ("eu", "us", ...), in the browser. */
+export const openForeverList = (region) => invoke("open_forever_list", { region });
 /** The update waiting to be applied, or null. See lib/updateBanner.js. */
 export const updateReady = () => invoke("update_ready");
 export const installUpdate = () => invoke("install_update");

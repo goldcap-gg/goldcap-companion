@@ -1,10 +1,7 @@
-/* Layout shared by the three screens plus their enter transition. */
+/* Layout of the three screens and their enter transition. */
 
-/* Fills whatever height body has left after the update bar (a flex sibling,
-   see app.css's body rule) — not a fixed 100vh, or the bar's height would
-   be added on top of a full window's worth of #root instead of shared with
-   it, pushing .screen's bottom-pinned content off the bottom of the
-   (fixed-size, non-resizable) window. */
+/* Fills whatever height body has left after the update bar (a flex sibling, see app.css's body
+   rule), so the bar's height is shared with the screen, never added on top of it. */
 #root {
   flex: 1 1 auto;
   min-height: 0;
@@ -16,8 +13,6 @@
   inset: 0;
   display: flex;
   flex-direction: column;
-  padding: 18px 20px 20px;
-  gap: 14px;
   opacity: 0;
   transform: translateY(6px);
   transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
@@ -28,498 +23,802 @@
   transform: none;
 }
 
-.screen-scroll {
+.scroll {
   overflow-y: auto;
-  /* Nothing here scrolls sideways. WebKitGTK measured the sticky top bar's
-     bleed into the side padding (margin: 0 -20px) and then added that
-     padding again, and gave Settings a sideways scrollbar. */
   overflow-x: hidden;
   scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
-}
-
-.topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex: 0 0 auto;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: 16px;
-}
-
-/* The mark carries its own geometry now (lib/brandMark.js) — the box just
-   holds it steady and keeps the glow the gradient blob used to have. */
-.brand-mark {
-  flex-shrink: 0;
-  filter: drop-shadow(0 0 8px rgba(245, 197, 66, 0.45));
-}
-
-.icon-btn {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--fg-muted);
-  cursor: pointer;
-  font: inherit;
-  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
-}
-.icon-btn:hover {
-  color: var(--fg);
-  border-color: var(--border);
-}
-
-.spacer {
-  flex: 1 1 auto;
+  scrollbar-color: var(--bronze-lo) transparent;
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .stack {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
-/* ---------- status ---------- */
-
-/* Wraps hero+stages+meta (see status.js). flex:1 so it absorbs whatever
-   room is left between the topbar and the pinned Sync button/version line
-   — same job a plain .spacer would do — but min-height:0 + overflow-y:auto
-   let it shrink and scroll internally instead of overflowing the screen
-   when the update bar above (or several stage rows' worth of error text)
-   leaves less room than that content naturally needs. */
-.status-scroll {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+.grow {
   flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  min-width: 0;
 }
 
-.hero {
+/* ---------- status: the header over the art ---------- */
+
+.hero-head {
+  position: relative;
+  flex: none;
+  min-height: 128px;
+  padding: 0 16px 6px;
+  background: url("../art/header-ironforge.webp") center 40% / cover no-repeat;
+}
+
+.hero-head::before,
+.hero-head::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+.hero-head::before {
+  inset: 0;
+  background: linear-gradient(90deg, rgba(10, 9, 18, 0.8) 0%, rgba(10, 9, 18, 0.78) 45%, rgba(10, 9, 18, 0.15) 100%);
+}
+
+.hero-head::after {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 56px;
+  background: linear-gradient(180deg, rgba(10, 9, 18, 0), var(--bg));
+}
+
+.hero-head > * {
+  position: relative;
+  z-index: 1;
+}
+
+.brand-row {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 0 0 auto;
-}
-
-.hero h1 {
-  font-size: 20px;
-}
-
-.dot-lg {
-  width: 12px;
-  height: 12px;
-}
-
-.hero-where {
-  margin: 0;
-  font-size: 13px;
-  padding-left: 20px;
-}
-
-.stages {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.stage {
-  display: flex;
+  align-items: center;
   gap: 10px;
-  align-items: flex-start;
-  padding: 10px 4px;
-  border-bottom: 1px solid var(--border);
-}
-.stage:last-child {
-  border-bottom: none;
+  min-height: 56px;
+  padding-top: 4px;
 }
 
-.stage .dot {
-  margin-top: 5px;
+.brand-name {
+  font: 600 17px/1 var(--font-display);
+  letter-spacing: -0.01em;
 }
 
-.stage-body {
+.brand-row .ibtn {
+  margin-left: auto;
+}
+
+.brand-mark {
+  flex: none;
+  filter: drop-shadow(0 0 8px rgba(245, 197, 66, 0.45));
+}
+
+.hero-line {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  align-items: center;
+  gap: 14px;
+  min-height: 64px;
 }
 
-.stage-title {
-  font-weight: 600;
-}
-
-.stage-detail {
-  font-size: 13px;
-  color: var(--fg-muted);
-}
-
-/* The Forever card's "what your scan changed" block: the count first, then what it counts. */
-.impact {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 10px 0;
-  min-width: 0;
-}
-
-.impact-big {
-  font-size: 36px;
-  font-weight: 500;
-  line-height: 1.1;
-  color: var(--pos);
-}
-
-.impact-label {
-  font-size: 15px;
-  font-weight: 700;
+.hero-line h1 {
+  font-size: 24px;
+  line-height: 28px;
   overflow-wrap: anywhere;
 }
 
-.impact .stage-detail {
-  margin: 0;
+.hero-sub {
+  margin-top: 2px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--fg-soft);
 }
 
-.stage-error {
-  font-size: 12px;
-  color: var(--neg);
-  word-break: break-word;
-}
+/* ---------- status: the game plates ---------- */
 
-.btn-sm {
-  align-self: flex-start;
-  margin-top: 6px;
-  padding: 5px 12px;
-  font-size: 13px;
-}
-
-.meta {
-  margin: 0;
-  font-size: 13px;
-}
-
-.games { list-style: none; margin: 0; padding: 0; font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
-
-.foot {
-  margin: 0;
-  font-size: 12px;
-  text-align: center;
-}
-
-/* ---------- wizard ---------- */
-
-.progress {
+.status-body {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 16px 10px;
+}
+
+.plate-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+}
+
+.plate-head h2 {
+  font-size: 16px;
+  line-height: 20px;
+}
+
+.plate-sub {
+  display: flex;
+  align-items: center;
   gap: 6px;
-  flex: 0 0 auto;
-}
-/* Same [hidden]-vs-display conflict as .connect-confirm below: an author
-   rule that sets `display` beats the UA stylesheet's `[hidden] { display:
-   none }`, origin always outranking specificity/order, so without this the
-   bar stayed a visible (if empty-looking) flex row whenever progress.hidden
-   was set from wizard.js. */
-.progress[hidden] {
-  display: none;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
 }
 
-.progress-seg {
-  height: 3px;
-  flex: 1;
-  border-radius: 999px;
-  background: var(--border);
-  transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
-}
-.progress-seg.done {
-  background: var(--gold-lo);
-}
-.progress-seg.current {
-  background: var(--gold);
-  box-shadow: 0 0 12px -2px var(--gold);
-}
-
-.wizard-head h1 {
-  font-size: 20px;
-}
-
-/* The heading is focused programmatically after every step transition (see
-   go() in wizard.js) so keyboard/screen-reader users land on the new step
-   instead of <body> — it is never reachable by Tab itself, so this only
-   ever suppresses the plain-focus ring on that one programmatic case, not
-   :focus-visible anywhere. */
-.wizard-head h1:focus {
-  outline: none;
+.plate-sub .wi {
+  --wi: 16px;
+  border-radius: 3px;
   box-shadow: none;
 }
 
-.wizard-sub {
-  margin: 4px 0 0;
+/* The addon's version in a pill on the plate's head, when nothing about it needs words. */
+.pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-height: 28px;
+  padding: 0 10px 0 4px;
+  border-radius: 14px;
+  background: var(--well);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  margin-top: 6px;
+}
+
+.srow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 3px 0;
+}
+
+/* The label keeps at least 45% of the row, so a long value wraps on its own side instead of
+   breaking a two-word label in two. */
+.srow-label {
+  flex: 1 1 auto;
+  min-width: 45%;
+  font-size: 14px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+.srow-value {
+  flex: 0 1 auto;
   font-size: 13px;
+  line-height: 18px;
+  text-align: right;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
 }
 
-.wizard-body {
-  opacity: 0;
-  transform: translateX(8px);
-  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+.srow-value.bad {
+  color: var(--neg-text);
 }
 
-.wizard-body.step-in {
-  opacity: 1;
-  transform: none;
+/* A row's reason, under it, from the label's edge. */
+.srow-note {
+  padding: 0 0 4px 36px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--neg-text);
+  overflow-wrap: anywhere;
 }
 
-.verdict {
+.srow-note.quiet {
+  color: var(--fg-muted);
+}
+
+/* The Blue and purple gear line. Pro: lit in the colours of the gear it lists. */
+.gear {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(199, 155, 255, 0.38);
+  background: linear-gradient(90deg, rgba(163, 53, 238, 0.2), rgba(0, 112, 221, 0.07) 65%, rgba(20, 18, 30, 0));
+}
+
+.gear.free {
+  align-items: flex-start;
+  border-color: var(--border);
+  background: #100e19;
+}
+
+.gear-pics {
+  position: relative;
+  flex: none;
+  width: 60px;
+  height: 40px;
+}
+
+.gear-pics .wi {
+  position: absolute;
+}
+
+.gear-pics .wi:first-child {
+  left: 0;
+  top: 5px;
+}
+
+.gear-pics .wi:last-child {
+  left: 24px;
+  top: 1px;
+}
+
+.gear.free .gear-pics {
+  width: 48px;
+  height: 36px;
+  margin-top: 3px;
+  opacity: 0.75;
+}
+
+.gear.free .gear-pics .wi:first-child {
+  border-color: #2c5a8c;
+  box-shadow: none;
+}
+
+.gear.free .gear-pics .wi:last-child {
+  left: 18px;
+  top: 0;
+  border-color: #6a3d8f;
+  box-shadow: none;
+}
+
+.gear-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font: 600 14.5px/20px var(--font-display);
+  color: var(--epic-text);
+}
+
+.gear.free .gear-title {
+  color: var(--fg);
+}
+
+.gear-text {
+  font-size: 13px;
+  line-height: 18px;
+  color: #c3bfdc;
+}
+
+.gear.free .gear-text {
+  color: var(--fg-muted);
+}
+
+.badge {
+  font: 600 10.5px/14px var(--font-display);
+  letter-spacing: 0.08em;
+  color: var(--gold);
+  border: 1px solid rgba(245, 197, 66, 0.55);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.gear.free .badge {
+  color: var(--fg-muted);
   border-color: var(--border-strong);
 }
 
-.verdict-ok {
-  border-color: color-mix(in oklab, var(--pos) 40%, var(--border));
+/* The switch-region box: gold-rimmed, the one thing on the plate that asks for a click. */
+.ask {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--ember);
+  border: 1px solid var(--brass);
+  box-shadow: inset 0 0 0 1px #000, 0 0 14px rgba(245, 197, 66, 0.12);
 }
 
-.verdict-path {
-  margin: 0;
-  font-size: 13px;
-  word-break: break-all;
+.ask p {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 19px;
+  color: #f2e6c8;
 }
 
-/* The Connect screen's confirmation card. Persistent across the detecting
-   phase and step 2 itself (see wizard.js) so the "must not flash" skeleton
-   is one element whose content changes, not a layout swap. */
-.connect-confirm {
+.ask .wi {
+  --wi: 32px;
+  box-shadow: 0 0 0 1px var(--bronze-edge);
+}
+
+.ask .rbtn {
+  margin-left: auto;
+}
+
+/* The addon's own lines at the bottom of a plate. */
+.addon-part {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.addon-part .sbtn {
+  align-self: flex-end;
+}
+
+.quiet-line {
+  margin-top: 6px;
+  font-size: 12.5px;
+  line-height: 17px;
+  color: var(--fg-dim);
+}
+
+.status-foot {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-/* An explicit `display` on the same element as the native `hidden`
-   attribute needs its own override — [hidden]'s UA-stylesheet `display:
-   none` loses to any author rule that also sets `display`, regardless of
-   selector order, so without this the card would stay visually present
-   (just empty of layout constraints) whenever confirm.hidden is set. */
-.connect-confirm[hidden] {
-  display: none;
+  padding: 6px 16px 8px;
 }
 
-.connect-confirm-sub {
-  margin: 0;
-  font-size: 13px;
+.status-foot .buttons {
+  display: flex;
+  gap: 10px;
 }
 
-.connect-change {
-  align-self: flex-end;
+.status-foot .buttons .rbtn {
+  flex: 1 1 auto;
+}
+
+.version {
+  text-align: center;
   font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-dim);
 }
 
-/* Focused programmatically the instant detection starts (see detect() in
-   wizard.js) so a screen reader announces the "looking" placeholder even
-   though no heading exists yet at that point. Plain :focus only, exactly
-   like .wizard-head h1 below — :focus-visible is untouched. */
-.connect-confirm:focus {
+/* ---------- first run ---------- */
+
+.wiz-head {
+  position: relative;
+  flex: none;
+  height: 84px;
+  padding: 12px 40px 0;
+  background: url("../art/header-masthead.webp") center / cover no-repeat;
+}
+
+.wiz-head::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(10, 9, 18, 0.55), rgba(10, 9, 18, 0.8) 70%, var(--bg));
+}
+
+.steps {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 64px;
+}
+
+.step-name {
+  font: 500 12.5px/16px var(--font-display);
+  color: var(--fg-soft);
+}
+
+.step.current .step-name {
+  font-weight: 600;
+  color: var(--gold-hi);
+}
+
+.step-line {
+  flex: 1;
+  height: 2px;
+  margin-top: 15px;
+  background: #5a5680;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+}
+
+.step-line.done {
+  background: var(--brass);
+}
+
+.wiz-sheet {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0 16px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+}
+
+.wiz-sheet h1 {
+  font-size: 20px;
+  line-height: 26px;
+  color: var(--parchment-ink);
+}
+
+.wiz-sheet h1:focus {
   outline: none;
   box-shadow: none;
 }
 
-.resolved {
-  margin: 0;
-  color: var(--pos);
+.wiz-lead {
+  margin-top: 6px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.wiz-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+/* A light card on the parchment. */
+.leaf {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(74, 46, 18, 0.35);
+  background: rgba(255, 246, 222, 0.42);
+}
+
+.leaf.dashed {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-height: 60px;
+  background: none;
+  border-style: dashed;
+  border-color: rgba(74, 46, 18, 0.4);
+}
+
+.leaf-title {
+  font: 600 15px/20px var(--font-display);
+}
+
+.leaf-sub {
   font-size: 13px;
-  min-height: 18px;
+  line-height: 18px;
+}
+
+.leaf .check-row {
+  gap: 10px;
+}
+
+.leaf-path {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 34px;
+}
+
+/* The path wraps; the button's two words stay together. */
+.leaf-path .sbtn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.path-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.not-found {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 13px/18px var(--font-display);
+  color: var(--parchment-warn);
+}
+
+.wiz-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.wiz-note .glyph {
+  margin-top: 1px;
+}
+
+.parch .label {
+  color: var(--parchment-ink);
+}
+
+.parch .field {
+  border-color: var(--bronze);
+}
+
+.resolved {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  margin-top: 2px;
+}
+
+.resolved .mono {
+  font-size: 12.5px;
+}
+
+.resolved .lbtn {
+  margin: -11px 0 -11px auto;
+  color: var(--parchment-ink);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.leaf-note {
+  font-size: 13px;
+  line-height: 18px;
+  font-style: italic;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 60px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #1c150e;
+  border: 1px solid var(--bronze);
+  box-shadow: inset 0 0 0 1px #000;
+  font-size: 13px;
+  line-height: 17px;
+  font-weight: 600;
+  color: #f2e6c8;
+}
+
+.tile .wi {
+  --wi: 36px;
+  box-shadow: 0 0 0 1px var(--bronze-edge);
 }
 
 .code-field {
-  letter-spacing: 0.14em;
-  text-align: center;
-  font-size: 18px;
-  font-weight: 500;
+  min-height: 48px;
+  font: 500 20px/1 var(--font-mono);
+  letter-spacing: 0.18em;
+  color: var(--gold-hi);
 }
 
-.wizard-hint {
-  margin: 0;
-  font-size: 12px;
+.wiz-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 84px;
+  padding: 0 16px;
 }
 
-.wizard-nav {
-  flex: 0 0 auto;
+.wiz-foot .rbtn {
+  margin-left: auto;
+  min-width: 150px;
+}
+
+.wiz-foot .sbtn {
+  min-height: 48px;
 }
 
 /* ---------- settings ---------- */
 
-.screen-settings {
-  padding-top: 0;
-}
-
-.topbar-sticky {
-  position: sticky;
-  top: 0;
+.set-head {
+  position: relative;
   z-index: 2;
-  margin: 0 -20px;
-  padding: 12px 20px;
-  border-left: none;
-  border-right: none;
-  border-top: none;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 0 16px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid #3a2f1c;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
 }
 
-.topbar-title {
-  font-size: 15px;
+.set-head h1 {
+  font-size: 19px;
+  line-height: 24px;
 }
 
-.settings-body {
-  padding-bottom: 8px;
+.set-head .ibtn {
+  background: var(--surface-2);
+  box-shadow: inset 0 1px 0 rgba(255, 224, 138, 0.12);
 }
 
-.group {
+.set-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 16px 16px 24px;
+}
+
+.set-section {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px 0;
-  border-bottom: 1px solid var(--border);
-}
-.group:last-child {
-  border-bottom: none;
 }
 
-.group-title {
-  font-size: 12px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--gold);
+.strip .wi {
+  --wi: 22px;
+  border-radius: 3px;
+  box-shadow: none;
 }
 
-/* A real (readonly) input standing in for what used to be a plain <span> —
-   see settings.js's fieldBlock for why — stripped back down to that span's
-   original look. Its focus ring still comes for free from app.css's
-   `:focus-visible` rule, since `input` is in that selector list. */
-.path-text {
-  font: inherit;
-  font-size: 13px;
+.game-set {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.game-set .leaf-title {
+  color: var(--fg);
+}
+
+.game-set .leaf-sub {
   color: var(--fg-muted);
-  background: transparent;
-  border: none;
-  padding: 0;
-  min-width: 0;
-  flex: 1 1 auto;
-  cursor: default;
-  /* A whole path, wrapped wherever it has to: a Wine prefix on Linux puts
-     the game four or five folders deeper than on Windows. */
+}
+
+.game-set .leaf-path {
+  padding-left: 36px;
+}
+
+.game-set .path-text {
+  color: var(--fg-muted);
+}
+
+.game-set .not-found {
+  color: var(--neg-text);
+}
+
+.hint {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg-muted);
   overflow-wrap: anywhere;
 }
 
-.segments {
+.hint.indent {
+  margin-top: -8px;
+  padding-left: 36px;
+}
+
+.info-line {
   display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg-muted);
+}
+
+.info-line .glyph {
+  margin-top: 1px;
+}
+
+.field-block {
+  display: flex;
+  flex-direction: column;
   gap: 4px;
-  padding: 3px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+}
+
+.segments {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .segment {
-  flex: 1;
-  font: inherit;
-  font-size: 13px;
-  padding: 6px 0;
-  border: none;
+  min-height: var(--hit);
   border-radius: 6px;
-  background: transparent;
-  color: var(--fg-muted);
+  border: 1px solid var(--border-strong);
+  background: #13111c;
+  color: var(--fg-soft);
+  font: 500 14px var(--font-display);
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .segment.on {
-  background: var(--gold-soft);
+  border-color: var(--brass);
+  background: #2b2210;
+  box-shadow: inset 0 0 10px rgba(245, 197, 66, 0.18);
   color: var(--gold-hi);
+  font-weight: 600;
 }
 
 .custom-interval {
-  width: 100px;
+  max-width: 140px;
 }
 
-.checkbox-row {
+.account-line {
   display: flex;
   align-items: center;
-  gap: 8px;
-  cursor: pointer;
+  gap: 12px;
 }
 
-/* Drawn here rather than left to each OS: WebKitGTK's own checkbox puts the tick off-centre,
-   and Windows and macOS each draw a different one, so one box everywhere. The tick's path is
-   centred in its own 10x10 box, and that box is centred in the checkbox. */
-.checkbox-row input {
-  appearance: none;
-  -webkit-appearance: none;
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  border: 1.5px solid var(--border-strong);
-  border-radius: 4px;
-  background: var(--surface-2) center / 10px 10px no-repeat;
-  cursor: pointer;
+.account-line p {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 20px;
 }
 
-.checkbox-row input:checked {
-  border-color: var(--gold);
-  background-color: var(--gold);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1.5 5.2 4 7.6 8.5 2.6' fill='none' stroke='%230a0912' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+.account-line.refused p {
+  color: #ffd2cc;
 }
 
-.checkbox-row input:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* The wizard's game card: the checkbox sits on the title's line, not between title and
-   subtitle, and the folder line starts where the title does (16px box + 8px gap). */
-.game-choice > .checkbox-row {
-  align-items: flex-start;
-}
-
-.game-choice > .checkbox-row input {
-  margin: 2px 0 0;
-}
-
-.game-choice > .row {
-  padding-left: 24px;
-}
-
-.account-state {
-  margin: 0;
-  font-size: 13px;
-}
-
-/* Focused programmatically after a pair/unpair rebuild (see paintAccount in
-   settings.js) so a screen reader announces the new state — never reachable
-   by Tab itself, so this only ever suppresses the plain-focus ring on that
-   one programmatic case, same idiom as .wizard-head h1:focus above. */
 .account-state:focus {
   outline: none;
   box-shadow: none;
 }
 
-/* One line under a control explaining what the current choice means — the
-   realm picker's "follows the realm you logged into last" vs "pinned". */
-.hint {
-  margin: 6px 0 0;
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--fg-dim);
+.pair-row {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.pair-row .field {
+  flex: 1 1 auto;
+}
+
+.pair-row .rbtn {
+  flex: none;
+  min-width: 110px;
 }

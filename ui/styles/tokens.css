@@ -1,6 +1,6 @@
-/* Palette, type and motion. Values are copied verbatim from the site's
-   design tokens (apps/web/app/globals.css) so the desktop app and the web
-   app cannot drift apart. */
+/* Palette, type and motion for the Bronze and night look. The night colours, gold and the
+   health colours are the site's own (apps/web/app/globals.css); the bronze frames are the
+   companion's. */
 
 @font-face {
   font-family: "Rubik";
@@ -42,42 +42,62 @@
 :root {
   color-scheme: dark;
 
+  /* Bronze and night: the window is a night sky, every frame is bronze, and gold is the brand
+     and the one colour an action wears. Health reads from green, red and amber, never gold. */
   --bg: #0a0912;
   --bg-elev: #100d20;
-  --surface: #15131f;
-  --surface-2: #221f38;
+  --surface: #14121e;
+  --surface-2: #1d1a28;
+  --well: #0d0b16;
   --border: #2a2842;
   --border-strong: #3a3756;
 
-  /* Gold is brand and action. It is never a health state. */
+  --bronze: #6e5a35;
+  --bronze-hi: #9a7c45;
+  --bronze-lo: #5b4a2e;
+  --bronze-edge: #8a7448;
+  --brass: #b08a3e;
+  --ember: #17120a;
+
   --gold: #f5c542;
   --gold-hi: #ffe08a;
+  --gold-text: #ffd100;
   --gold-lo: #9a751f;
   --gold-soft: rgba(245, 197, 66, 0.16);
   --gold-faint: rgba(245, 197, 66, 0.08);
 
   --pos: #7fe0a0;
   --neg: #ff6b5e;
+  --neg-text: #ff8a7e;
   --info: #949ecd;
 
   --fg: #f2f0fb;
+  --fg-soft: #c9c5e0;
   --fg-muted: #a09cbe;
   --fg-dim: #918db4;
+  --parchment-ink: #24170a;
+  --parchment-warn: #6b1d0f;
 
-  --font-display: "Rubik", system-ui, sans-serif;
-  --font-body: "Nunito", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  /* Item quality, as the game colours it. */
+  --rare: #0070dd;
+  --epic: #a335ee;
+  --epic-text: #d9bcff;
 
-  --radius: 12px;
-  --radius-sm: 8px;
+  --font-display: "Rubik", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Nunito", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+
+  --radius: 8px;
+  --radius-sm: 6px;
+  /* No control anyone clicks is smaller than this. */
+  --hit: 44px;
 
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
   --dur-fast: 200ms;
   --dur: 320ms;
   --dur-slow: 480ms;
 
-  --glow-rest: 0 0 0 1px var(--gold-faint), 0 8px 32px -12px rgba(245, 197, 66, 0.1);
-  --glow-focus: 0 0 0 2px var(--gold), 0 0 24px -4px var(--gold-soft);
+  --glow-focus: 0 0 0 2px var(--gold), 0 0 18px -4px var(--gold-soft);
 }
 
 @media (prefers-reduced-motion: reduce) {

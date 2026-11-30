@@ -1,6 +1,6 @@
-// Pure formatting helpers. Everything the UI renders about time is computed
-// here from a unix timestamp and a "now", so the screen can keep re-rendering
-// between polls instead of showing a phrase the backend baked minutes ago.
+// Pure formatting helpers: every word the screens show about the pipeline is worked out here from
+// the snapshot and a "now", so the screens can keep re-rendering between polls and every line can
+// be tested without a window.
 
 export function relativeTime(at, now) {
   if (at === null || at === undefined) return "";
@@ -21,8 +21,8 @@ export function countdown(until, now) {
 }
 
 export function groupDigits(n) {
-  // A thin space, not a comma: the mono digits are already wide enough.
-  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, "\u2009");
+  // A thin space, not a comma: the digits are already wide enough.
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
 }
 
 export function formatPairCode(raw) {
@@ -30,30 +30,176 @@ export function formatPairCode(raw) {
   return clean.length > 4 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
 }
 
-// One line per game folder the Companion found. Retail is only named: its own rows above say
-// everything about it. WoW: Forever says what went up, what came back, and anything the player
-// has to do; another game is named and left alone.
-export function gameLine(g, now) {
-  if (g.game === "retail") return `Retail · ${g.folder}`;
-  if (g.game !== "forever") return `${g.folder} · not used`;
-  const parts = [`WoW: Forever · ${g.folder}`];
-  parts.push(g.lastSentAt ? `scan sent ${relativeTime(g.lastSentAt, now)}` : "no scan sent yet");
-  if (g.crowdItems) parts.push(`${groupDigits(g.crowdItems)} prices from players, ${relativeTime(g.crowdTs, now)}`);
-  if (g.note) parts.push(g.note);
-  return parts.join(" · ");
+// The Status screen's "next sync" line. An elapsed schedule is not "due": the loop is about to
+// run (after a wake or a retry), so say that.
+export function nextSyncLine(until, now) {
+  const left = countdown(until, now);
+  if (!left) return "";
+  return left === "due" ? "Syncing soon" : `Next sync in ${left}`;
 }
 
-// The Forever card's "scan uploaded" line: how long ago the last scan reached goldcap.gg and how
-// many items it carried, or that nothing has gone up yet.
-export function foreverScanLine(g, now) {
-  if (!g.lastSentAt) return "No scan uploaded yet";
-  const items = g.sentItems ? ` · ${groupDigits(g.sentItems)} items` : "";
-  return `Scan uploaded ${relativeTime(g.lastSentAt, now)}${items}`;
+// ---------- the headline ----------
+
+const STAGES = ["prices", "addon", "ledger"];
+
+const BROKEN_PHRASE = {
+  prices: "Prices are not updating",
+  addon: "The addon is not receiving prices",
+  ledger: "Ledger is not uploading",
+};
+
+// Not a failure: the pipeline simply does not reach this far yet.
+const IDLE_PHRASE = {
+  prices: "Waiting for the first sync",
+  addon: "No prices written yet",
+  ledger: "Prices are flowing",
+};
+
+// Enabled Forever installs only: a game the player turned off reads as absent here too, even while
+// state from before sits in forever.json.
+export function foreverGames(s) {
+  return s.foreverEnabled ? (s.games ?? []).filter((g) => g.game === "forever") : [];
 }
 
-// The Forever card's pairing line: everyone's prices come back without pairing (forever.rs asks
-// goldcap.gg for the market of the install's newest scan), but the player's own scans go up only
-// with a pairing token. Null once paired.
+// The headline: the first thing the player has to act on, in pipeline order, else what the app
+// waits for, else that everything works. `state` is the orb: ok, broken or idle. A Forever scan
+// the Companion did not send outranks waiting and "everything works": another scan alone will
+// not fix it. Everyone's prices written to the addon count as working, paired or not.
+export function statusHero(s) {
+  const games = foreverGames(s);
+  if (!s.configured) return { state: "idle", title: "Not set up yet" };
+  if (s.pairingRefused) return { state: "broken", title: "Pairing refused" };
+  if (s.retailEnabled) {
+    const broken = STAGES.find((k) => s[k]?.state === "broken");
+    if (broken) return { state: "broken", title: BROKEN_PHRASE[broken] };
+  }
+  if (games.some((g) => g.skipped)) return { state: "broken", title: "Your last WoW: Forever scan was not sent" };
+  if (s.retailEnabled) {
+    const idle = STAGES.find((k) => s[k]?.state === "notConnected");
+    if (idle) return { state: "idle", title: IDLE_PHRASE[idle] };
+  }
+  if (games.some((g) => g.scanWaits)) return { state: "idle", title: "Your scan waits for goldcap.gg" };
+  if (s.retailEnabled || games.some((g) => g.lastSentAt || g.crowdWrittenAt)) return { state: "ok", title: "Everything works" };
+  if (games.some((g) => g.lastScanAt)) return { state: "idle", title: "Waiting for prices for your auction house" };
+  return { state: "idle", title: "Waiting for your first scan" };
+}
+
+// The line under the headline.
+export function heroSub(s, now) {
+  if (s.syncing) return "Syncing now";
+  if (s.pairingRefused) return "Prices still come. Your scans and sales wait on this computer.";
+  if (s.siteUnreachable) {
+    const left = countdown(s.nextTickAt, now);
+    const when = !left || left === "due" ? "soon" : `in ${left}`;
+    return `goldcap.gg can't be reached. Trying again ${when}.`;
+  }
+  return nextSyncLine(s.nextTickAt, now);
+}
+
+// ---------- the Retail plate ----------
+
+// "Tarren Mill · EU": the realm's own name, never its URL slug. Until a sync has named it, auto
+// mode says what it follows and a pinned realm says only that it is pinned.
+export function retailWhere(s) {
+  const region = String(s.region ?? "").toUpperCase();
+  const realm = s.realmName || (s.realmAuto ? "Your last played realm" : "Your pinned realm");
+  return region ? `${realm} · ${region}` : realm;
+}
+
+function markOf(stage) {
+  return stage.state === "ok" ? "ok" : stage.state === "broken" ? "broken" : "idle";
+}
+
+// The Retail plate's three rows: `{ key, label, value, mark, note }`. `mark` is the sign at the
+// row's end (ok, broken, idle); `note` the reason under a broken row, in plain words.
+export function retailRows(s, now) {
+  const rows = [];
+  const p = s.prices;
+  if (p) {
+    const row = { key: "prices", label: "Prices from goldcap.gg", mark: markOf(p), value: p.detail, note: "" };
+    if (p.state === "ok") {
+      const items = s.marketItems ? `${groupDigits(s.marketItems)} items · ` : "";
+      row.value = `${items}${relativeTime(p.at, now)}`;
+    } else if (p.state === "broken") {
+      row.note = [p.error, p.at ? `last prices ${relativeTime(p.at, now)}` : ""].filter(Boolean).join(" · ");
+    }
+    rows.push(row);
+  }
+  const a = s.addon;
+  if (a) {
+    rows.push({
+      key: "addon",
+      label: "Written to the addon",
+      mark: markOf(a),
+      value: a.state === "ok" ? relativeTime(a.at, now) : a.detail,
+      note: a.state === "broken" ? a.error ?? "" : "",
+    });
+  }
+  const l = s.ledger;
+  if (l) {
+    const age = l.state === "ok" ? relativeTime(l.at, now) : "";
+    rows.push({
+      key: "ledger",
+      label: "Ledger to the site",
+      mark: markOf(l),
+      value: age ? `${l.detail} · ${age}` : l.detail,
+      note: l.state === "broken" ? l.error ?? "" : "",
+    });
+  }
+  return rows;
+}
+
+// The Retail plate's line when the game's own files point at another region than the saved one.
+export function regionHintLine(hint, region) {
+  return `Your game files say you play on ${hint.toUpperCase()}, but GoldCap is set to ${String(region).toUpperCase()}.`;
+}
+
+// ---------- the WoW: Forever plate ----------
+
+// The Forever plate's subtitle: realm · faction, or nothing before the first accepted scan has
+// named one.
+export function foreverMarketLine(g) {
+  return [g.realm, g.faction].filter(Boolean).join(" · ");
+}
+
+// The region a market's key starts with ("eu-..."), for links to its pages on goldcap.gg.
+export function foreverRegion(g) {
+  const first = String(g.market ?? "").split("-")[0].toLowerCase();
+  return ["us", "eu", "kr", "tw", "cn"].includes(first) ? first : "eu";
+}
+
+// The scan row: what became of the newest scan.
+export function foreverScanRow(g, paired, now) {
+  if (g.unauthorized) return { label: "Scan not uploaded", value: "pairing refused", mark: "broken", note: "" };
+  if (g.skipped) return { label: "Scan not uploaded", value: "", mark: "broken", note: g.skipped };
+  if (g.scanWaits) return { label: "Newest scan", value: "waits for goldcap.gg", mark: "idle", note: "" };
+  if (!paired) {
+    return g.lastScanAt
+      ? { label: "Your scans", value: "stay on this computer", mark: "idle", note: "" }
+      : { label: "No scan yet", value: "", mark: "idle", note: "" };
+  }
+  if (g.lastSentAt) {
+    const items = g.sentItems ? `${groupDigits(g.sentItems)} items · ` : "";
+    return { label: "Scan uploaded", value: `${items}${relativeTime(g.lastSentAt, now)}`, mark: "ok", note: "" };
+  }
+  return { label: "No scan uploaded yet", value: "", mark: "idle", note: "" };
+}
+
+// The everyone's-prices row: when the Companion last wrote every player's prices into this
+// install's addon, or what it waits for.
+export function foreverCrowdRow(g, now) {
+  if (g.crowdWrittenAt) {
+    return { label: "Everyone's prices written to the addon", value: relativeTime(g.crowdWrittenAt, now), mark: "ok" };
+  }
+  if (g.lastScanAt && !g.market) {
+    return { label: "Everyone's prices", value: "once goldcap.gg knows your auction house", mark: "idle" };
+  }
+  return { label: "Everyone's prices", value: g.market ? "not written yet" : "after your first scan", mark: "idle" };
+}
+
+// The pairing note on an unpaired Forever plate: everyone's prices come back without pairing
+// (forever.rs asks goldcap.gg for the market of the newest scan), the player's own scans go up
+// only with a pairing. Null once paired.
 export function foreverPairLine(g, paired) {
   if (paired) return null;
   const share = "Pair this app with your GoldCap account to also share your own scans.";
@@ -62,62 +208,24 @@ export function foreverPairLine(g, paired) {
     : `Everyone's prices come without pairing, after your first auction house scan. ${share}`;
 }
 
-// The Forever card's next step before anything has happened yet: the one thing to do in the game.
-// Paired, that is until the first scan has gone up; unpaired, until there is a scan on disk to
-// learn the market from. Null when the last scan was not sent (`g.skipped` says why and what to
-// do instead).
+// The one thing to do in the game before anything has happened yet. Paired, that is until the
+// first scan has gone up; unpaired, until there is a scan on disk to learn the market from. Null
+// when the last scan was not sent (`g.skipped` says why and what to do instead).
 export function foreverNextStep(g, paired) {
   if (g.skipped || (paired ? g.lastSentAt : g.lastScanAt)) return null;
   return "Next: open the auction house in WoW: Forever (GoldCap scans it), then type /reload.";
 }
 
-// The Status hero once Retail's own stages have had their say. A Forever scan the Companion did
-// not send (`g.skipped`, the reason in the player's words, shown on the card) outranks "waiting"
-// and "everything works": another scan alone will not fix it. Everyone's prices written to the
-// addon count as working, paired or not.
-export function foreverHeroPhrase(games, { retailEnabled }) {
-  if (games.some((g) => g.unauthorized)) return "WoW: Forever needs attention";
-  if (games.some((g) => g.skipped)) return "Your last WoW: Forever scan was not sent";
-  if (retailEnabled || games.some((g) => g.lastSentAt || g.crowdWrittenAt)) return "Everything works";
-  if (games.some((g) => g.lastScanAt)) return "Waiting for prices for your auction house";
-  return "Waiting for your first scan";
+// The quiet line about /reload: only while what the addon carries changed after WoW last saved
+// (its last /reload or logout), which is when a running game has not loaded it yet.
+export function foreverReloadLine(g) {
+  return g.reloadForPrices ? "Newer prices than your last /reload: they load on your next /reload or login." : "";
 }
 
-// The Retail card's line when the game's own files point at another region than the saved one.
-export function regionHintLine(hint, region) {
-  return `Your game files say you play on ${hint.toUpperCase()}, but GoldCap is set to ${region.toUpperCase()}.`;
-}
-
-// How to get the code, the same words on the Status card and in Settings.
-export const PAIR_HOW = "On goldcap.gg, sign in and open Account, press Show pairing code, and type the code in Settings here within 15 minutes.";
-
-// The wizard's Connect step: what pairing adds. Prices come without it, in either game.
-export function connectSubtitle(draft) {
-  return draft.foreverEnabled
-    ? "Pairing shares your WoW: Forever scans and shows your sales as profit on the site. Everyone's prices come without it."
-    : "So your sales show up as profit on the site.";
-}
-
-// The Forever card's "crowd prices" line: when the companion last actually wrote everyone
-// else's prices into this install's addon folder. Empty until that has happened once.
-export function foreverCrowdLine(g, now) {
-  return g.crowdWrittenAt ? `Crowd prices written to the addon ${relativeTime(g.crowdWrittenAt, now)}` : "";
-}
-
-// The Forever card's "market" subtitle: realm · faction, or nothing before the first accepted
-// scan has named one.
-export function foreverMarketLine(g) {
-  return [g.realm, g.faction].filter(Boolean).join(" · ");
-}
-
-// The Forever card's "what your scan changed" block, from the site's counts for the last scan
-// sent (`g.impact`, only ever set when goldcap.gg answered with numbers): `{ big, label, sub }`, or
-// null when there are none — an old site, a quarantined scan — so the card shows nothing new.
-// "updated" and "in the last 24 hours" are all the counts can prove: never "confirmed", never "live".
-//   opened a market:   sub only  "You opened <market>: its first N prices are yours."
-//   updated, some ours: big N, label "prices updated on <market>", sub "M of them nobody else had …"
-//   updated, none ours: big N, label only
-//   nothing updated:    sub only  "Your last scan updated no prices on <market>."
+// What that scan changed on its market, from the site's counts for the last scan sent
+// (`g.impact`, only ever set when goldcap.gg answered with numbers): `{ big, label, sub }`, or
+// null when there are none (an old site, a quarantined scan). "updated" and "in the last 24
+// hours" are all the counts can prove: never "confirmed", never "live".
 export function foreverImpactLines(g) {
   const i = g.impact;
   if (!i) return null;
@@ -134,6 +242,52 @@ export function foreverImpactLines(g) {
   };
 }
 
+function pieces(n) {
+  return n === 1 ? "1 piece" : `${groupDigits(n)} pieces`;
+}
+
+// The Blue and purple gear line, from the install's `gear` (forever.rs's GearStatus):
+//   { kind: "pro", text }    Pro: the list went into the addon, or was kept through an outage
+//   { kind: "free" }         not Pro: a quiet line and the link to the list on goldcap.gg
+//   { kind: "row", value }   no list this time, and why, as a plain row
+//   null                     nothing to say (no prices for this market yet, so no list either)
+export function gearLine(g, paired, now) {
+  const gear = g.gear;
+  if (gear) {
+    switch (gear.state) {
+      case "pro":
+        return {
+          kind: "pro",
+          text: gear.items
+            ? `${pieces(gear.items)} today, sent to the addon ${relativeTime(gear.writtenAt, now)}`
+            : `Nothing on today's list, sent to the addon ${relativeTime(gear.writtenAt, now)}`,
+        };
+      case "kept":
+        return { kind: "pro", text: `${pieces(gear.items ?? 0)}, kept in the addon from ${relativeTime(gear.fetchedAt, now)}` };
+      case "notPro":
+        return { kind: "free" };
+      case "noList":
+        return { kind: "row", value: "no list for this market yet" };
+      case "unpaired":
+        return { kind: "row", value: "waits for the pairing" };
+      case "failed":
+        return { kind: "row", value: "not sent this time, trying again next sync" };
+      default:
+        return null;
+    }
+  }
+  // Not asked for because the app is not paired: once prices come, the list is named quietly.
+  if (!paired && g.crowdWrittenAt) return { kind: "free" };
+  return null;
+}
+
+export const GEAR_FREE_TEXT = "With Pro, the Companion brings it into the addon.";
+
+// How to get the code, the same words on the Status plate and in Settings.
+export const PAIR_HOW = "On goldcap.gg, sign in and open Account, press Show pairing code, and type the code in Settings here within 15 minutes.";
+
+// ---------- the addon ----------
+
 // True when version `a` ("1.2.3") is older than `b`, compared number by number.
 function olderThan(a, b) {
   const pa = String(a).split(".").map(Number);
@@ -144,36 +298,34 @@ function olderThan(a, b) {
   return false;
 }
 
-// The Status window's card for the GoldCap addon in one game install, from the Rust side's
-// `AddonLine`: `{ title, detail, tone, error?, action? }`, or null when the Companion is not
-// managing the addon there (the setting is off), so no card is drawn. `action` exists only for an
-// addon another app keeps: the button that hands it over.
+// The GoldCap addon in one game install, from the Rust side's `AddonLine`: `{ version, detail,
+// tone, error?, action? }`, or null when the Companion does not manage the addon there (the
+// setting is off). A plate shows a managed copy as a version pill and anything else as its own
+// lines. `action` exists only for an addon another app keeps: the button that hands it over.
 export function addonCard(line, now) {
   if (line.kind === "off") return null;
-  const game = line.game === "forever" ? "WoW: Forever" : "Retail";
-  const withVersion = (version) => `${game} · GoldCap addon${version ? ` ${version}` : ""}`;
   switch (line.kind) {
     case "managed":
       return {
-        title: withVersion(line.installedVersion),
+        version: line.installedVersion ?? "",
         detail: line.updatedAt
           ? `Kept up to date by the Companion. Updated ${relativeTime(line.updatedAt, now)}.`
           : "Installed by the Companion.",
         tone: "ok",
       };
     case "foreign":
-      // No readable version means a linked or development copy: handing it over
-      // could never do anything, so say why instead of offering the button.
+      // No readable version means a linked or development copy: handing it over could never do
+      // anything, so say why instead of offering the button.
       if (!line.installedVersion) {
         return {
-          title: withVersion(""),
+          version: "",
           detail: "GoldCap here is a linked or development copy, so the Companion leaves it alone.",
           tone: "idle",
         };
       }
       // A copy installed by hand is updated by nothing, so this never claims another app keeps it current.
       return {
-        title: withVersion(line.installedVersion),
+        version: line.installedVersion,
         detail:
           line.availableVersion && olderThan(line.installedVersion, line.availableVersion)
             ? `Another app or a manual install looks after GoldCap here. Addon ${line.availableVersion} is out.`
@@ -182,30 +334,26 @@ export function addonCard(line, now) {
         action: { label: "Let the Companion update it", dir: line.dir },
       };
     case "takenOver":
-      return {
-        title: withVersion(line.installedVersion),
-        detail: "The Companion will update it with the next release.",
-        tone: "idle",
-      };
+      return { version: line.installedVersion ?? "", detail: "The Companion will update it with the next release.", tone: "idle" };
     case "waiting":
-      // An error here says why the Companion could not check the game, so the card does not blame the game.
+      // An error here says why the Companion could not check the game, so the line does not blame the game.
       if (line.error) {
         return {
-          title: withVersion(""),
+          version: line.installedVersion ?? "",
           detail: `Addon ${line.availableVersion} is ready. The Companion cannot tell whether the game is open, so it waits.`,
           tone: "idle",
           error: line.error,
         };
       }
       return {
-        title: withVersion(""),
+        version: line.installedVersion ?? "",
         detail: `Addon ${line.availableVersion} is ready, it installs when you close the game.`,
         tone: "idle",
       };
     case "failed":
       // The Companion looks again in two minutes, then less often while it keeps failing.
       return {
-        title: withVersion(""),
+        version: line.installedVersion ?? "",
         detail: `The addon could not be ${line.installedVersion ? "updated" : "installed"} this time. The Companion will try again.`,
         tone: "broken",
         error: line.error ?? "",
@@ -215,12 +363,14 @@ export function addonCard(line, now) {
   }
 }
 
-// True when one of an addon check's lines installed the addon at or after `since` (unix
-// seconds, taken before the check). A line keeps its last change from earlier checks, so the
-// wizard run a second time must not announce an install it did not make.
+// True when one of an addon check's lines installed the addon at or after `since` (unix seconds,
+// taken before the check). A line keeps its last change from earlier checks, so the wizard run a
+// second time must not announce an install it did not make.
 export function addonInstalledSince(lines, since) {
   return lines.some((l) => l.lastChange === "installed" && (l.updatedAt ?? 0) >= since);
 }
+
+// ---------- first run and Settings ----------
 
 // What ticking WoW: Forever in Settings saves when it has no folder yet: the root auto-detect
 // finds (`detect`, what the wizard offers), else the folder the player picks (`pick`). Null when
@@ -237,10 +387,22 @@ export async function foreverRootPatch(detect, pick) {
   return root ? { foreverRootPath: root, foreverEnabled: true } : null;
 }
 
-// The Status screen's "next sync" line. An elapsed schedule is not "due": the loop is about to
-// run (after a wake or a retry), so say that.
-export function nextSyncLine(until, now) {
-  const left = countdown(until, now);
-  if (!left) return "";
-  return left === "due" ? "Syncing soon" : `Next sync in ${left}`;
+// The Connect step's lead: pairing adds things, prices come without it, in either game.
+export function connectLead(draft) {
+  return draft.foreverEnabled ? "Everyone's prices come without it. Pairing adds:" : "Prices come without it. Pairing adds:";
+}
+
+// What the Account section says, and in which tone, from the saved token and the snapshot.
+export function accountState(paired, refused) {
+  if (paired && refused) {
+    return {
+      tone: "broken",
+      text: "Pairing refused. goldcap.gg no longer takes this computer's pairing: get a new code on goldcap.gg and pair again.",
+    };
+  }
+  if (paired) return { tone: "ok", text: "Paired. Your ledger uploads on every sync." };
+  return {
+    tone: "idle",
+    text: "Not paired. Nothing is uploaded: no WoW: Forever scans, no ledger. Prices still come, WoW: Forever's after your first auction house scan.",
+  };
 }
