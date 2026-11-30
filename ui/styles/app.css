@@ -93,8 +93,19 @@ button {
   color: inherit;
 }
 
-/* The red game button: a bevelled red slab in a bronze rim, gold letters. */
+/* The red game button, after the game's gold-rimmed red button: three octagons stacked, a gold
+   rim, a thin black gap and the red slab, each with its corners cut. A layer inset by d keeps the
+   rim's width along the cut when its cut is c - d * (sqrt(2) - 1). */
+.rbtn,
+.rbtn::before,
+.rbtn::after {
+  clip-path: polygon(var(--cut) 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, var(--cut) 100%, 0 calc(100% - var(--cut)), 0 var(--cut));
+}
+
 .rbtn {
+  --cut: 8px;
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -102,13 +113,8 @@ button {
   min-height: 48px;
   padding: 6px 30px;
   margin: 0;
-  border: 3px solid transparent;
-  background:
-    linear-gradient(180deg, rgba(255, 120, 90, 0.28) 0%, rgba(255, 120, 90, 0) 38%) padding-box,
-    radial-gradient(120% 140% at 50% 30%, #a3170f 0%, #7c0c08 52%, #520604 100%) padding-box,
-    linear-gradient(180deg, #e3c48a 0%, #a07a3e 40%, #6b4a1f 62%, #c9a46a 100%) border-box;
-  clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 7px, 100% calc(100% - 7px), calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
-  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.7));
+  border: 0;
+  background: linear-gradient(180deg, #f6e2a0 0%, #d8b25a 28%, #a5772b 55%, #c99d48 78%, #f0d589 100%);
   color: var(--gold-text);
   font: 600 16px/1.2 var(--font-display);
   letter-spacing: 0.01em;
@@ -118,13 +124,37 @@ button {
   transition: filter var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
+.rbtn::before,
+.rbtn::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.rbtn::before {
+  --cut: 6.76px;
+  inset: 3px;
+  background: #120302;
+}
+
+.rbtn::after {
+  --cut: 6.14px;
+  inset: 4.5px;
+  background:
+    linear-gradient(180deg, rgba(255, 110, 85, 0.55) 0, rgba(255, 110, 85, 0) 3px),
+    linear-gradient(0deg, rgba(0, 0, 0, 0.5) 0, rgba(0, 0, 0, 0) 4px),
+    linear-gradient(90deg, rgba(255, 110, 85, 0.3) 0, rgba(255, 110, 85, 0) 3px, rgba(0, 0, 0, 0) calc(100% - 3px), rgba(0, 0, 0, 0.35) 100%),
+    radial-gradient(120% 160% at 50% 15%, #a3140d 0%, #7a0a07 55%, #4e0504 100%);
+}
+
 .rbtn:hover:not(:disabled) {
   color: #ffe566;
-  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.7)) brightness(1.12);
+  filter: brightness(1.12);
 }
 
 .rbtn:active:not(:disabled) {
-  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.7)) brightness(0.92);
+  filter: brightness(0.92);
 }
 
 .rbtn:disabled {
@@ -218,9 +248,10 @@ button {
   box-shadow: var(--glow-focus);
 }
 
+/* The cut corners clip any outline, so focus lights the rim itself. */
 .rbtn:focus-visible {
-  outline: 2px solid var(--gold);
-  outline-offset: 2px;
+  outline: none;
+  background: linear-gradient(180deg, #fffbe6 0%, #ffe9a3 40%, #ffd45c 100%);
 }
 
 /* ---------- form controls ---------- */

@@ -6,6 +6,11 @@
   flex: 1 1 auto;
   min-height: 0;
   position: relative;
+  /* One darkened hall behind every screen: lighter under the header, darker behind the plates. */
+  background:
+    linear-gradient(180deg, rgba(10, 9, 18, 0.4) 0%, rgba(10, 9, 18, 0.68) 24%, rgba(10, 9, 18, 0.8) 55%, rgba(10, 9, 18, 0.86) 100%),
+    url("../art/bg-ironforge.webp") center top / cover no-repeat,
+    var(--bg);
 }
 
 .screen {
@@ -54,27 +59,15 @@
   flex: none;
   min-height: 128px;
   padding: 0 16px 6px;
-  background: url("../art/header-ironforge.webp") center 40% / cover no-repeat;
 }
 
-.hero-head::before,
-.hero-head::after {
+/* The hall behind it is #root's; this only darkens the side the words sit on. */
+.hero-head::before {
   content: "";
   position: absolute;
-  pointer-events: none;
-}
-
-.hero-head::before {
   inset: 0;
-  background: linear-gradient(90deg, rgba(10, 9, 18, 0.8) 0%, rgba(10, 9, 18, 0.78) 45%, rgba(10, 9, 18, 0.15) 100%);
-}
-
-.hero-head::after {
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 56px;
-  background: linear-gradient(180deg, rgba(10, 9, 18, 0), var(--bg));
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(10, 9, 18, 0.6) 0%, rgba(10, 9, 18, 0.45) 50%, rgba(10, 9, 18, 0) 100%);
 }
 
 .hero-head > * {
@@ -408,14 +401,6 @@
   flex: none;
   height: 84px;
   padding: 12px 40px 0;
-  background: url("../art/header-masthead.webp") center / cover no-repeat;
-}
-
-.wiz-head::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, rgba(10, 9, 18, 0.55), rgba(10, 9, 18, 0.8) 70%, var(--bg));
 }
 
 .steps {
@@ -665,7 +650,7 @@
   gap: 12px;
   min-height: 60px;
   padding: 0 16px;
-  background: var(--bg-elev);
+  background: rgba(16, 13, 32, 0.8);
   border-bottom: 1px solid #3a2f1c;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
 }
@@ -687,6 +672,8 @@
   flex-direction: column;
   gap: 24px;
   padding: 16px 16px 24px;
+  /* Settings has no plates, so its words sit on the hall itself: darken it further here. */
+  background: rgba(10, 9, 18, 0.6);
 }
 
 .set-section {
