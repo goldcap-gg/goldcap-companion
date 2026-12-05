@@ -26,8 +26,10 @@ pub const RUNS_FILE_NAME: &str = "Runs.lua";
 /// Static contents of `GoldCap_AppData.toc`. Never changes at runtime; the
 /// companion only (re)writes it if it's missing or a game patch changed the
 /// expected Interface version out from under an older build of this file.
+/// It lists every retail interface the main GoldCap addon lists, so a patch
+/// that bumps the interface needs a new entry here as well.
 pub const TOC_CONTENTS: &str = "\
-## Interface: 120007
+## Interface: 120007, 120100, 120105, 120107
 ## Title: GoldCap AppData
 ## Notes: Auto-synced market data for GoldCap. File is rewritten by the GoldCap companion app.
 ## LoadOnDemand: 0
@@ -411,6 +413,21 @@ mod tests {
             fs::read_to_string(dir.join(TOC_FILE_NAME)).unwrap(),
             TOC_CONTENTS
         );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn retail_toc_loads_on_12_1_7_and_an_old_toc_is_rewritten() {
+        let interface = TOC_CONTENTS.lines().next().unwrap();
+        assert_eq!(interface, "## Interface: 120007, 120100, 120105, 120107");
+
+        let dir = temp_dir("toc-12-1-7");
+        fs::create_dir_all(&dir).unwrap();
+        let old = "## Interface: 120007\n## Title: GoldCap AppData\n## Notes: Auto-synced market data for GoldCap. File is rewritten by the GoldCap companion app.\n## LoadOnDemand: 0\nAppData.lua\nLedgerSummary.lua\nRuns.lua\n";
+        fs::write(dir.join(TOC_FILE_NAME), old).unwrap();
+
+        assert!(ensure_toc(&dir).unwrap());
+        assert_eq!(fs::read_to_string(dir.join(TOC_FILE_NAME)).unwrap(), TOC_CONTENTS);
         fs::remove_dir_all(&dir).ok();
     }
 
