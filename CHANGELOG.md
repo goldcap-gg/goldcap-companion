@@ -4,7 +4,7 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
-## 1.28.2 (unreleased)
+## 1.28.2 (2026-12-06)
 
 - The data GoldCap reads loads again on patch 12.1.7 without ticking "Load out of date AddOns".
 
