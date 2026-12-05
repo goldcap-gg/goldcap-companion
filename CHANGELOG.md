@@ -4,6 +4,10 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.28.2 (unreleased)
+
+- The data GoldCap reads loads again on patch 12.1.7 without ticking "Load out of date AddOns".
+
 ## 1.28.1 (2026-11-30)
 
 - WoW: Forever: the Blue and purple gear line is gone from the window while that strategy is
