@@ -4,6 +4,10 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.30.0 (unreleased)
+
+- With two WoW accounts on this computer, the cost of items you mail from one to the other now follows the items in the GoldCap addon, once both have the matching addon release (0.51.0).
+
 ## 1.29.0 (2026-12-07)
 
 - WoW: Forever: once paired, the Companion shares the loot counts the GoldCap addon keeps (what dropped from which creature, herb, vein or chest, and in which zone, with no character or realm name), so goldcap.gg can show drop rates. In game, /gc loot off stops the counting and /gc loot clear removes the counts kept on this computer.
