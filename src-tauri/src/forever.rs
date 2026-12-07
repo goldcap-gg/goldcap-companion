@@ -691,6 +691,15 @@ pub struct ForeverState {
     /// SavedVariables path → the file's (mtime, length) when all its holdings had been sent.
     #[serde(default)]
     pub holdings_stamps: BTreeMap<String, (i64, u64)>,
+    /// SavedVariables path → the loot generations seen with rows in that file, each
+    /// (`<install id>:<gen>`) with a print of what goldcap.gg took of it (empty until it took it)
+    /// and the region and build the file gave it. Only generations still in the file are kept.
+    #[serde(default)]
+    pub loot_sent: BTreeMap<String, BTreeMap<String, crate::forever_loot::LootSent>>,
+    /// SavedVariables path → the file's (mtime, length) when every loot generation in it had been
+    /// sent.
+    #[serde(default)]
+    pub loot_stamps: BTreeMap<String, (i64, u64)>,
     /// SavedVariables path → the fold `at` the site has had its say about.
     pub sent: BTreeMap<String, i64>,
     /// SavedVariables path → the `at` of the skipped fold already logged, so the log says why
@@ -1355,6 +1364,34 @@ pub async fn sync_forever_at_root(
                     crate::forever_runs::PurchasePass::Complete => {
                         if let Some(s) = stamp {
                             state.holdings_stamps.insert(file_key, s);
+                        }
+                    }
+                    crate::forever_runs::PurchasePass::Incomplete => {}
+                    crate::forever_runs::PurchasePass::Unauthorized => {
+                        refuse(state.installs.entry(key.clone()).or_default(), &print);
+                        break;
+                    }
+                }
+            }
+        }
+        // Loot counts: what dropped from what the player looted, for drop rates on the site. A
+        // file without them (an older addon, counting cleared) makes no request.
+        if !token.is_empty() && !state.installs.get(&key).is_some_and(|e| e.unauthorized) {
+            for file in &game.saved_vars {
+                let file_key = file.to_string_lossy().into_owned();
+                let stamp = file_stamp(file);
+                if stamp.is_some() && state.loot_stamps.get(&file_key).copied() == stamp {
+                    continue;
+                }
+                let mut sent = state.loot_sent.remove(&file_key).unwrap_or_default();
+                let pass = crate::forever_loot::send_loot(client, base, &token, file, &mut sent, logger).await;
+                if !sent.is_empty() {
+                    state.loot_sent.insert(file_key.clone(), sent);
+                }
+                match pass {
+                    crate::forever_runs::PurchasePass::Complete => {
+                        if let Some(s) = stamp {
+                            state.loot_stamps.insert(file_key, s);
                         }
                     }
                     crate::forever_runs::PurchasePass::Incomplete => {}
@@ -2541,6 +2578,16 @@ pub(crate) mod tests {
         let older: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert!(older.get("holdings_sent").is_some(), "unknown keys are ignored by older builds");
 
+        // And for the loot counts.
+        assert!(loaded.loot_sent.is_empty() && loaded.loot_stamps.is_empty());
+        let taken = crate::forever_loot::LootSent { hash: "ab12".into(), region: 3, build: "1.60.1.70938".into() };
+        new.loot_sent.insert("/a".into(), [("0123456789abcdef:3".to_string(), taken)].into());
+        new.loot_stamps.insert("/a".into(), (7, 42));
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<ForeverState>(&text).unwrap(), new);
+        assert!(text.contains(r#""loot_sent":{"/a":{"0123456789abcdef:3":{"hash":"ab12","region":3,"build":"1.60.1.70938"}}}"#), "{text}");
+        assert!(text.contains(r#""loot_stamps":{"/a":[7,42]}"#), "{text}");
+
         // And for a market looked up from the fold: a file from before it has none.
         assert_eq!(loaded.installs["/w"].market_lookup, None);
         let key = MarketKey { region: 3, server: Some("6949".into()), realm: String::new(), faction: Some("Horde".into()) };
@@ -3324,6 +3371,49 @@ pub(crate) mod tests {
         assert_eq!(second.len(), 1, "{second:?}");
         assert!(second[0].starts_with("GET /v1/lists/companion"), "{second:?}");
         assert_eq!(again.sources_sent.get(&key), Some(&want));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_paired_forever_install_sends_its_loot_counts_once_and_unpaired_sends_none() {
+        let root = machine("forever-loot");
+        let sv = put(&root, "_forever_", r#"GoldCapDB = { client = { interface = 16001, build = "1.60.1.71309", regionId = 3 },
+          foreverLoot = { v = 1, id = "0123456789abcdef", gen = 1, region = 3, build = "1.60.1.70938", since = 1794667812, n = 1,
+            rows = { ["c:2053:1421"] = "11,331,18,18,0;2589:3:5" } } }"#);
+        let logger = crate::logging::Logger::new(&root.join("logs")).unwrap();
+        let store = std::sync::Mutex::new(std::collections::HashMap::new());
+        let lists = r#"{"v":3,"generatedAt":"2026-10-01T10:00:00.000Z","plan":"free","freeLines":5,"game":"forever","runs":[]}"#;
+
+        // Unpaired: nothing goes up (nothing listens on port 9 anyway).
+        let unpaired = sync_forever_at_root(&crate::sync::build_client(), "http://127.0.0.1:9", &root, &crate::config::Config::default(), &logger, &root.join("s.json"), &store, 1).await;
+        assert!(unpaired.loot_sent.is_empty() && unpaired.loot_stamps.is_empty());
+
+        let config = crate::config::Config { companion_token: "tok".into(), ..crate::config::Config::default() };
+        let (base, seen) = serve_forever(vec![answer("200 OK", r#"{"stored":1}"#), answer("200 OK", lists)]);
+        let state = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 2).await;
+        let first: Vec<String> = seen.try_iter().collect();
+        assert_eq!(first.len(), 2, "{first:?}");
+        assert!(first[0].to_ascii_lowercase().starts_with("post /v1/forever/loot "), "{first:?}");
+        assert!(first[0].contains(r#""installId":"0123456789abcdef","gen":1,"region":3,"build":"1.60.1.70938""#), "{first:?}");
+        assert!(first[1].starts_with("GET /v1/lists/companion?game=forever "), "{first:?}");
+        let key = sv.to_string_lossy().into_owned();
+        assert_eq!(state.loot_sent.get(&key).map(|s| s.keys().cloned().collect::<Vec<_>>()), Some(vec!["0123456789abcdef:1".to_string()]));
+        assert!(state.loot_stamps.contains_key(&key));
+
+        // Same file next tick: not re-read, not re-sent. Only the lists are asked for again.
+        let (base, seen) = serve_forever(vec![answer("200 OK", lists), answer("200 OK", "{}")]);
+        let again = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 3).await;
+        let second: Vec<String> = seen.try_iter().collect();
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert!(second[0].starts_with("GET /v1/lists/companion"), "{second:?}");
+        assert_eq!(again.loot_sent.get(&key), state.loot_sent.get(&key));
+
+        // A refused token marks the install, as every other Forever route does. The new count has
+        // one more digit, so the file's stamp changes even within the same second.
+        std::fs::write(&sv, std::fs::read_to_string(&sv).unwrap().replace("11,331,", "112,331,")).unwrap();
+        let (base, _seen) = serve_forever(vec![answer("401 Unauthorized", r#"{"error":"unauthorized"}"#)]);
+        let refused = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 4).await;
+        assert!(refused.installs.values().any(|e| e.unauthorized), "{:?}", refused.installs);
         std::fs::remove_dir_all(&root).ok();
     }
 }
