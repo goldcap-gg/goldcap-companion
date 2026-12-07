@@ -1046,7 +1046,7 @@ fn parsed_cache() -> &'static std::sync::Mutex<ParsedCache> {
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn file_stamp(path: &Path) -> Option<(i64, u64)> {
+pub(crate) fn file_stamp(path: &Path) -> Option<(i64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta
         .modified()
@@ -1470,12 +1470,16 @@ pub async fn sync_forever_at_root(
             .iter()
             .filter_map(|f| state.impacts.get(f.to_string_lossy().as_ref()).cloned())
             .collect();
+        // The cost of items mailed between this install's WoW accounts: local, paired or not, and
+        // only from this install's Forever saves.
+        let transfers = crate::savedvars::unclaimed_transfers(&game.saved_vars, crate::savedvars::is_forever_file);
         let written = match crate::luafile::write_forever_app_data(
             &crate::luafile::addon_dir(&game.dir),
             interface,
             forever_string.as_deref(),
             can_upload,
             &impacts,
+            &transfers,
             now,
         ) {
             Ok(()) => {
@@ -2372,6 +2376,46 @@ pub(crate) mod tests {
         // The same fold on the next tick is not sent again (no server is listening now).
         let again = sync_forever_at(&crate::sync::build_client(), "http://127.0.0.1:9", &config, &logger, &state_path, &store, 1_790_464_900).await;
         assert_eq!(again.installs.values().next().unwrap().market.as_deref(), Some("m"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn mailed_lots_reach_each_games_app_data_unpaired_offline_and_never_the_other_game() {
+        let root = machine("transfers");
+        let now = crate::luafile::now_unix();
+        let lot = |key: &str, at: i64| {
+            format!(r#"{{ key = "{key}", from = "Meolis-Tarren Mill", to = "Veolis", region = "eu", itemID = 108352, positionKey = "item:108352:12:0:0", qty = 38, total = 7596482, acquiredAt = 1796000000, source = "sniper", at = {at} }}"#)
+        };
+        let save = |folder: &str, account: &str, lua: String| {
+            let sv = root.join(folder).join("WTF").join("Account").join(account).join("SavedVariables");
+            std::fs::create_dir_all(&sv).unwrap();
+            std::fs::write(sv.join("GoldCap.lua"), lua).unwrap();
+        };
+        // Each game's account A parked a lot; Forever's account B already booked another one.
+        save("_retail_", "A", format!(r#"GoldCapDB = {{ client = {{ interface = 120107, build = "12.1.7.70000", regionId = 3 }}, acquisitionTransfers = {{ v = 1, lots = {{ {} }} }} }}"#, lot("retail-1", now - 600)));
+        save("_forever_", "A", format!(r#"GoldCapDB = {{ client = {{ {CLIENT} }}, acquisitionTransfers = {{ v = 1, lots = {{ {}, {} }} }} }}"#, lot("forever-1", now - 600), lot("forever-booked", now - 900)));
+        save("_forever_", "B", format!(r#"GoldCapDB = {{ client = {{ {CLIENT} }}, acquisitionTransfers = {{ v = 1, lots = {{}}, claimed = {{ ["forever-booked"] = {} }} }} }}"#, now - 300));
+        let config = crate::config::Config {
+            wow_retail_path: root.join("_retail_").to_string_lossy().into_owned(),
+            forever_root_path: root.to_string_lossy().into_owned(),
+            ..crate::config::Config::default()
+        };
+        assert!(config.companion_token.is_empty(), "never paired");
+        let logger = crate::logging::Logger::new(&root.join("logs")).unwrap();
+        let store = std::sync::Mutex::new(std::collections::HashMap::new());
+
+        // Nothing listens on port 9: no token and no network, and the Forever leg still writes.
+        sync_forever_at(&crate::sync::build_client(), "http://127.0.0.1:9", &config, &logger, &root.join("state").join(STATE_FILE_NAME), &store, now).await;
+        let forever = std::fs::read_to_string(root.join("_forever_/Interface/AddOns/GoldCap_AppData").join(crate::luafile::LUA_FILE_NAME)).unwrap();
+        assert!(forever.starts_with("GoldCap_AppData = { transfers = { { key = 'forever-1', "), "{forever}");
+        assert!(forever.ends_with(&format!(", at = {} }} }}, writtenAt = {now} }}\n", now - 600)), "{forever}");
+        assert!(!forever.contains("forever-booked") && !forever.contains("retail-1"), "{forever}");
+
+        // Retail's prices write carries retail's lot alone.
+        crate::sync::apply_import_string(&root.join("_retail_"), "GCS1;eu;x;1;I:1=2", None).unwrap();
+        let retail = std::fs::read_to_string(root.join("_retail_/Interface/AddOns/GoldCap_AppData").join(crate::luafile::LUA_FILE_NAME)).unwrap();
+        assert!(retail.starts_with("GoldCap_AppData = { importString = 'GCS1;eu;x;1;I:1=2', transfers = { { key = 'retail-1', "), "{retail}");
+        assert!(!retail.contains("forever-"), "{retail}");
         std::fs::remove_dir_all(&root).ok();
     }
 

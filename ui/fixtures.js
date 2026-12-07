@@ -566,7 +566,7 @@ const thunderfury = (over) => ({
 const tarrenMill = {
   configured: true, paired: true, retailEnabled: true, foreverEnabled: true, region: "eu", realmSlug: "", realmAuto: true,
   realmName: "Tarren Mill", pairingRefused: false, siteUnreachable: false,
-  syncing: false, nextTickAt: NOW + 1560, intervalMinutes: 30, version: "1.29.0",
+  syncing: false, nextTickAt: NOW + 1560, intervalMinutes: 30, version: "1.30.0",
   marketItems: 9439, marketTs: NOW - 2400,
   prices: stage("ok", NOW - 240, "Fetched from goldcap.gg"),
   addon: stage("ok", NOW - 240, "Written to GoldCap_AppData"),

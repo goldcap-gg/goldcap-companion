@@ -741,6 +741,155 @@ pub fn parse_holdings(lua_source: &str) -> Result<Option<Holdings>, String> {
     Ok(Some(Holdings { readings, sends, client: read_client(&db) }))
 }
 
+/// One lot of `GoldCapDB.acquisitionTransfers.lots` (addon 0.51.0): the cost of units a
+/// character mailed away, parked until the character it went to books it. `key` books it once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferLot {
+    pub key: String,
+    pub from: String,
+    pub to: String,
+    pub region: String,
+    pub item_id: i64,
+    pub position_key: String,
+    pub item_name: Option<String>,
+    pub qty: i64,
+    /// Copper for all `qty` units. 0 is a lot: units worth under a copper each.
+    pub total: i64,
+    pub acquired_at: i64,
+    pub source: String,
+    /// When the mail went.
+    pub at: i64,
+}
+
+/// One file's `GoldCapDB.acquisitionTransfers`: the lots its characters parked, the keys of lots
+/// its characters booked (`claimed`), and the file's passport, which says which game it is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Transfers {
+    pub lots: Vec<TransferLot>,
+    pub claimed: std::collections::BTreeSet<String>,
+    pub client: Option<ClientPassport>,
+}
+
+/// Every field but `itemName` is required: strings that are not empty, whole numbers, `itemID`
+/// and `qty` above 0 and `total` not below 0. One field off drops this lot alone.
+fn transfer_lot(t: &Table) -> Option<TransferLot> {
+    let text = |key: &str| opt_string(t, key).filter(|s| !s.is_empty());
+    Some(TransferLot {
+        key: text("key")?,
+        from: text("from")?,
+        to: text("to")?,
+        region: text("region")?,
+        item_id: opt_exact_int(t, "itemID").filter(|id| *id > 0)?,
+        position_key: text("positionKey")?,
+        item_name: text("itemName"),
+        qty: opt_exact_int(t, "qty").filter(|q| *q > 0)?,
+        total: opt_exact_int(t, "total").filter(|c| *c >= 0)?,
+        acquired_at: opt_exact_int(t, "acquiredAt")?,
+        source: text("source")?,
+        at: opt_exact_int(t, "at")?,
+    })
+}
+
+/// `GoldCapDB.acquisitionTransfers`, read in the same sealed VM as `parse_saved_variables`. A
+/// store whose `v` is not 1 is read as no store: neither its lots nor its claims count. `refused`
+/// is the addon's own and is not read. Lots come out in (`at`, `key`) order.
+pub fn parse_transfers(lua_source: &str) -> Result<Transfers, String> {
+    let lua = Lua::new_with(StdLib::NONE, LuaOptions::default()).map_err(|e| e.to_string())?;
+    lua.load(lua_source).exec().map_err(|e| e.to_string())?;
+    let Ok(Value::Table(db)) = lua.globals().get::<Value>("GoldCapDB") else { return Ok(Transfers::default()) };
+    let mut out = Transfers { client: read_client(&db), ..Transfers::default() };
+    let Ok(Value::Table(store)) = db.get::<Value>("acquisitionTransfers") else { return Ok(out) };
+    if opt_exact_int(&store, "v") != Some(1) {
+        return Ok(out);
+    }
+    // Every table value, not just the sequence: a hole or a stray entry costs only itself.
+    if let Ok(Value::Table(lots)) = store.get::<Value>("lots") {
+        for (_, lot) in lots.pairs::<Value, Value>().flatten() {
+            if let Value::Table(lot) = lot {
+                out.lots.extend(transfer_lot(&lot));
+            }
+        }
+    }
+    if let Ok(Value::Table(claimed)) = store.get::<Value>("claimed") {
+        for (key, _) in claimed.pairs::<Value, Value>().flatten() {
+            if let Value::String(key) = key {
+                out.claimed.extend(key.to_str().ok().map(|k| k.to_string()));
+            }
+        }
+    }
+    out.lots.sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
+    Ok(out)
+}
+
+/// A file the retail install's `AppData.lua` takes lots from: one with a retail passport, or none
+/// (a file under `_retail_` from before the passport), as the retail uploads read it.
+pub fn is_retail_file(client: Option<&ClientPassport>) -> bool {
+    client.map_or(true, ClientPassport::is_retail)
+}
+
+/// A file a WoW: Forever install's `AppData.lua` takes lots from: only one with a Forever
+/// passport. Item ids overlap between the games, so a lot never crosses to the other one.
+pub fn is_forever_file(client: Option<&ClientPassport>) -> bool {
+    client.is_some_and(|p| crate::forever::is_forever_interface(p.interface))
+}
+
+/// The lots no file claimed, each key once (the first file by path wins), from the stores of the
+/// files `same_game` accepts. A file of the other game counts for nothing, its claims included.
+fn unclaimed(mut stores: Vec<(PathBuf, Transfers)>, same_game: fn(Option<&ClientPassport>) -> bool) -> Vec<TransferLot> {
+    stores.retain(|(_, s)| same_game(s.client.as_ref()));
+    stores.sort_by(|a, b| a.0.cmp(&b.0));
+    let claimed: std::collections::BTreeSet<&str> =
+        stores.iter().flat_map(|(_, s)| s.claimed.iter().map(String::as_str)).collect();
+    let mut lots: std::collections::BTreeMap<&str, &TransferLot> = std::collections::BTreeMap::new();
+    for lot in stores.iter().flat_map(|(_, s)| &s.lots) {
+        if !claimed.contains(lot.key.as_str()) {
+            lots.entry(lot.key.as_str()).or_insert(lot);
+        }
+    }
+    let mut out: Vec<TransferLot> = lots.into_values().cloned().collect();
+    out.sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
+    out
+}
+
+type TransfersCache = std::collections::HashMap<PathBuf, ((i64, u64), Transfers)>;
+
+/// (SavedVariables path, its (mtime, length)) to what `parse_transfers` made of it, for the life
+/// of the process: a tick where no save changed parses nothing.
+fn transfers_cache() -> &'static std::sync::Mutex<TransfersCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<TransfersCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// `parse_transfers` of one file. A file that cannot be read or parsed right now (WoW writing
+/// it) is skipped this time and not remembered, so the next write reads it again.
+fn read_transfers(file: &Path) -> Option<Transfers> {
+    let stamp = crate::forever::file_stamp(file)?;
+    let cached = transfers_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(file)
+        .filter(|(s, _)| *s == stamp)
+        .map(|(_, t)| t.clone());
+    if cached.is_some() {
+        return cached;
+    }
+    let parsed = parse_transfers(&std::fs::read_to_string(file).ok()?).ok()?;
+    transfers_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(file.to_path_buf(), (stamp, parsed.clone()));
+    Some(parsed)
+}
+
+/// What one install's `AppData.lua` carries between its WoW accounts: the lots parked in `files`
+/// (that install's `GoldCap.lua`, one per account) that no file of the same game has claimed.
+/// Local only. Never fails: a file it cannot read gives nothing, and the prices are written as
+/// ever.
+pub fn unclaimed_transfers(files: &[PathBuf], same_game: fn(Option<&ClientPassport>) -> bool) -> Vec<TransferLot> {
+    let stores = files.iter().filter_map(|f| Some((f.clone(), read_transfers(f)?))).collect();
+    unclaimed(stores, same_game)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1555,5 +1704,199 @@ GoldCapDB = { ["ledger"] = {
             let data = parse_saved_variables(src).unwrap();
             assert_eq!(data.client, None, "{src}");
         }
+    }
+
+    // ---- acquisitionTransfers: the cost of items mailed between WoW accounts ----
+
+    const RETAIL_CLIENT: &str = r#"client = { interface = 120107, build = "12.1.7.70000", regionId = 3 }, "#;
+    const FOREVER_CLIENT: &str = r#"client = { interface = 16001, build = "1.60.1.71037", regionId = 3 }, "#;
+
+    /// A good lot's fields, in the addon's order.
+    const LOT_FIELDS: [(&str, &str); 12] = [
+        ("key", r#""k1""#),
+        ("from", r#""Meolis-Tarren Mill""#),
+        ("to", r#""Veolis""#),
+        ("region", r#""eu""#),
+        ("itemID", "108352"),
+        ("positionKey", r#""item:108352:12:0:0""#),
+        ("itemName", r#""Goldclover Leaf""#),
+        ("qty", "38"),
+        ("total", "7596482"),
+        ("acquiredAt", "1796000000"),
+        ("source", r#""sniper""#),
+        ("at", "1796661574"),
+    ];
+
+    /// The good lot under `key`, with `field` set to `value`, or left out when `value` is None.
+    fn lot_with(key: &str, field: &str, value: Option<&str>) -> String {
+        let quoted = format!("\"{key}\"");
+        let fields: Vec<String> = LOT_FIELDS
+            .iter()
+            .map(|(f, v)| (*f, if *f == "key" { quoted.as_str() } else { *v }))
+            .filter_map(|(f, v)| match (f == field, value) {
+                (true, Some(bad)) => Some(format!("{f} = {bad}")),
+                (true, None) => None,
+                (false, _) => Some(format!("{f} = {v}")),
+            })
+            .collect();
+        format!("{{ {} }}", fields.join(", "))
+    }
+
+    fn good_lot(key: &str) -> String {
+        lot_with(key, "", None)
+    }
+
+    fn store(client: &str, body: &str) -> String {
+        format!("GoldCapDB = {{ {client}acquisitionTransfers = {{ {body} }} }}")
+    }
+
+    fn keys(lots: &[TransferLot]) -> Vec<&str> {
+        lots.iter().map(|l| l.key.as_str()).collect()
+    }
+
+    #[test]
+    fn a_parked_lot_reads_whole_with_the_claims_and_the_passport() {
+        let src = store(RETAIL_CLIENT, &format!(r#"v = 1, lots = {{ {} }}, claimed = {{ ["k9"] = 1796661600, [5] = 1 }}, refused = {{ ["k8"] = 1 }}"#, good_lot("k1")));
+        let t = parse_transfers(&src).unwrap();
+        assert_eq!(
+            t.lots,
+            vec![TransferLot {
+                key: "k1".into(),
+                from: "Meolis-Tarren Mill".into(),
+                to: "Veolis".into(),
+                region: "eu".into(),
+                item_id: 108352,
+                position_key: "item:108352:12:0:0".into(),
+                item_name: Some("Goldclover Leaf".into()),
+                qty: 38,
+                total: 7596482,
+                acquired_at: 1796000000,
+                source: "sniper".into(),
+                at: 1796661574,
+            }]
+        );
+        assert_eq!(t.claimed.iter().map(String::as_str).collect::<Vec<_>>(), vec!["k9"], "a key that is not a string claims nothing");
+        assert!(t.client.unwrap().is_retail());
+    }
+
+    #[test]
+    fn each_bad_field_drops_its_lot_alone() {
+        let cases: Vec<(&str, Option<&str>)> = vec![
+            ("key", None),
+            ("key", Some("5")),
+            ("key", Some(r#""""#)),
+            ("from", None),
+            ("from", Some("{}")),
+            ("to", None),
+            ("to", Some(r#""""#)),
+            ("region", None),
+            ("region", Some("1")),
+            ("itemID", None),
+            ("itemID", Some("0")),
+            ("itemID", Some("-1")),
+            ("itemID", Some("1.5")),
+            ("itemID", Some(r#""108352""#)),
+            ("positionKey", None),
+            ("positionKey", Some(r#""""#)),
+            ("qty", None),
+            ("qty", Some("0")),
+            ("qty", Some("-3")),
+            ("qty", Some("2.5")),
+            ("total", None),
+            ("total", Some("1.5")),
+            ("total", Some("-1")),
+            ("total", Some(r#""7596482""#)),
+            ("acquiredAt", None),
+            ("acquiredAt", Some("1.5")),
+            ("acquiredAt", Some(r#""x""#)),
+            ("source", None),
+            ("source", Some(r#""""#)),
+            ("at", None),
+            ("at", Some("1796661574.5")),
+            ("at", Some("true")),
+        ];
+        for (field, bad) in cases {
+            let body = format!("v = 1, lots = {{ {}, {} }}", lot_with("bad", field, bad), good_lot("k2"));
+            let t = parse_transfers(&store(RETAIL_CLIENT, &body)).unwrap();
+            assert_eq!(keys(&t.lots), vec!["k2"], "{field} = {bad:?}");
+        }
+    }
+
+    #[test]
+    fn item_name_is_the_one_field_a_lot_can_do_without() {
+        for (name, want) in [(None, None), (Some("12"), None), (Some(r#""""#), None), (Some(r#""Leaf""#), Some("Leaf"))] {
+            let body = format!("v = 1, lots = {{ {} }}", lot_with("k1", "itemName", name));
+            let t = parse_transfers(&store(RETAIL_CLIENT, &body)).unwrap();
+            assert_eq!(t.lots.len(), 1, "{name:?}");
+            assert_eq!(t.lots[0].item_name.as_deref(), want, "{name:?}");
+        }
+        // A zero total is a lot: units worth under a copper each, which the receiver marks booked.
+        let body = format!("v = 1, lots = {{ {} }}", lot_with("k1", "total", Some("0")));
+        assert_eq!(parse_transfers(&store(RETAIL_CLIENT, &body)).unwrap().lots[0].total, 0);
+    }
+
+    #[test]
+    fn a_stray_entry_or_a_hole_in_the_list_costs_only_itself() {
+        let body = format!(r#"v = 1, lots = {{ {}, "junk", 5, {}, [7] = {} }}"#, good_lot("k1"), good_lot("k3"), good_lot("k7"));
+        let t = parse_transfers(&store(RETAIL_CLIENT, &body)).unwrap();
+        assert_eq!(keys(&t.lots), vec!["k1", "k3", "k7"]);
+    }
+
+    #[test]
+    fn a_store_of_another_version_is_skipped_whole() {
+        for v in ["v = 2, ", "", r#"v = "1", "#, "v = 1.5, "] {
+            let body = format!(r#"{v}lots = {{ {} }}, claimed = {{ ["k0"] = 1 }}"#, good_lot("k1"));
+            let t = parse_transfers(&store(RETAIL_CLIENT, &body)).unwrap();
+            assert!(t.lots.is_empty() && t.claimed.is_empty(), "{v:?}");
+            assert!(t.client.is_some(), "the passport is read all the same");
+        }
+        let none = parse_transfers(r#"GoldCapDB = { ledger = {} }"#).unwrap();
+        assert_eq!(none, Transfers::default());
+        assert_eq!(parse_transfers(r#"GoldCapDB = { acquisitionTransfers = "x" }"#).unwrap(), Transfers::default());
+    }
+
+    fn file(path: &str, src: &str) -> (PathBuf, Transfers) {
+        (PathBuf::from(path), parse_transfers(src).unwrap())
+    }
+
+    #[test]
+    fn a_lot_another_file_claimed_is_not_carried_and_a_lot_in_two_files_goes_once() {
+        let a = file("A", &store(RETAIL_CLIENT, &format!("v = 1, lots = {{ {}, {} }}", good_lot("k1"), good_lot("k2"))));
+        let b = file("B", &store(RETAIL_CLIENT, &format!(r#"v = 1, lots = {{ {} }}, claimed = {{ ["k1"] = 1796661600 }}"#, good_lot("k2"))));
+        // Another version's claims are not read: its k2 claim does not hold the lot back.
+        let c = file("C", &store(RETAIL_CLIENT, r#"v = 2, claimed = { ["k2"] = 1796661600 }"#));
+        let carried = unclaimed(vec![b, c, a], is_retail_file);
+        assert_eq!(keys(&carried), vec!["k2"]);
+    }
+
+    #[test]
+    fn each_game_carries_only_its_own_files() {
+        let retail = file("A", &store(RETAIL_CLIENT, &format!("v = 1, lots = {{ {} }}", good_lot("r1"))));
+        let unstamped = file("B", &store("", &format!("v = 1, lots = {{ {} }}", good_lot("u1"))));
+        // A Forever file's claim of r1 is not a retail claim.
+        let forever = file("C", &store(FOREVER_CLIENT, &format!(r#"v = 1, lots = {{ {} }}, claimed = {{ ["r1"] = 1 }}"#, good_lot("f1"))));
+        let all = vec![retail, unstamped, forever];
+        assert_eq!(keys(&unclaimed(all.clone(), is_retail_file)), vec!["r1", "u1"]);
+        assert_eq!(keys(&unclaimed(all, is_forever_file)), vec!["f1"]);
+    }
+
+    #[test]
+    fn the_files_on_disk_are_read_again_only_when_they_change() {
+        let dir = std::env::temp_dir().join(format!("goldcap-transfers-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, broken) = (dir.join("a.lua"), dir.join("b.lua"), dir.join("broken.lua"));
+        std::fs::write(&a, store(FOREVER_CLIENT, &format!("v = 1, lots = {{ {} }}", good_lot("f1")))).unwrap();
+        std::fs::write(&b, store(FOREVER_CLIENT, "v = 1, lots = {}")).unwrap();
+        // WoW halfway through a write: this file gives nothing, the others are carried.
+        std::fs::write(&broken, "GoldCapDB = { acquisitionTransfers = {").unwrap();
+        let files = vec![a.clone(), b.clone(), broken, dir.join("gone.lua")];
+        assert_eq!(keys(&unclaimed_transfers(&files, is_forever_file)), vec!["f1"]);
+
+        // The receiving account books f1 and saves: the next write leaves it out.
+        std::fs::write(&b, store(FOREVER_CLIENT, r#"v = 1, lots = {}, claimed = { ["f1"] = 1796661600 }"#)).unwrap();
+        assert!(unclaimed_transfers(&files, is_forever_file).is_empty());
+        assert!(unclaimed_transfers(&[a], is_retail_file).is_empty(), "a Forever file is never retail's");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
