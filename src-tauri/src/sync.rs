@@ -357,7 +357,9 @@ async fn attempt_import_string(
 }
 
 /// Writes a freshly fetched import string -- and the region payload, when there is
-/// one to write -- into `{wow_retail_path}/Interface/AddOns/GoldCap_AppData/`.
+/// one to write -- into `{wow_retail_path}/Interface/AddOns/GoldCap_AppData/`. The lots
+/// mailed between the install's WoW accounts ride every such write, read from its own retail
+/// saves only; reading them never fails the prices.
 pub fn apply_import_string(
     wow_retail_path: &Path,
     import_string: &str,
@@ -365,7 +367,11 @@ pub fn apply_import_string(
 ) -> Result<(), SyncError> {
     let dir = luafile::addon_dir(wow_retail_path);
     luafile::ensure_toc(&dir).map_err(|e| SyncError::Write(e.to_string()))?;
-    luafile::write_app_data_lua(&dir, import_string, region_string, luafile::now_unix())
+    let transfers = crate::savedvars::unclaimed_transfers(
+        &crate::savedvars::saved_variables_paths(wow_retail_path),
+        crate::savedvars::is_retail_file,
+    );
+    luafile::write_app_data_lua(&dir, import_string, region_string, &transfers, luafile::now_unix())
         .map_err(|e| SyncError::Write(e.to_string()))
 }
 
