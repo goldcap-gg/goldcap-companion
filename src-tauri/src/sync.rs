@@ -359,11 +359,13 @@ async fn attempt_import_string(
 /// Writes a freshly fetched import string -- and the region payload, when there is
 /// one to write -- into `{wow_retail_path}/Interface/AddOns/GoldCap_AppData/`. The lots
 /// mailed between the install's WoW accounts ride every such write, read from its own retail
-/// saves only; reading them never fails the prices.
+/// saves only; reading them never fails the prices. So do the account's open purchase lots
+/// (`open_lots::kept`), retail's only.
 pub fn apply_import_string(
     wow_retail_path: &Path,
     import_string: &str,
     region_string: Option<&str>,
+    open_lots: &[crate::open_lots::OpenLot],
 ) -> Result<(), SyncError> {
     let dir = luafile::addon_dir(wow_retail_path);
     luafile::ensure_toc(&dir).map_err(|e| SyncError::Write(e.to_string()))?;
@@ -371,7 +373,7 @@ pub fn apply_import_string(
         &crate::savedvars::saved_variables_paths(wow_retail_path),
         crate::savedvars::is_retail_file,
     );
-    luafile::write_app_data_lua(&dir, import_string, region_string, &transfers, luafile::now_unix())
+    luafile::write_app_data_lua(&dir, import_string, region_string, &transfers, open_lots, luafile::now_unix())
         .map_err(|e| SyncError::Write(e.to_string()))
 }
 
@@ -383,10 +385,46 @@ pub fn write_prices(
     wow_retail_path: &Path,
     import_string: &str,
     region: Option<(String, crate::region::RegionSummary)>,
+    open_lots: &[crate::open_lots::OpenLot],
 ) -> Result<Option<crate::region::RegionSummary>, SyncError> {
     let region_body = region.as_ref().map(|(body, _)| body.as_str());
-    apply_import_string(wow_retail_path, import_string, region_body)?;
+    apply_import_string(wow_retail_path, import_string, region_body, open_lots)?;
     Ok(region.map(|(_, summary)| summary))
+}
+
+/// The import string of the last retail price write, for a write of the open lots alone.
+fn last_import() -> &'static Mutex<Option<String>> {
+    static LAST: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(None))
+}
+
+/// An import string and the region body beside it, as `AppData.lua` carries them.
+type Prices = Option<(String, Option<String>)>;
+
+/// Retail's open-lots leg (`open_lots::refresh`): when the lots to write changed, `AppData.lua` is
+/// written again with `prices` (the import string and region body it last carried, asked only
+/// then), so a tick whose prices failed still delivers them. Without prices since the app started
+/// nothing is written: the next price write carries the lots. Returns whether it wrote.
+pub async fn write_open_lots(
+    client: &reqwest::Client,
+    base: &str,
+    wow_retail_path: &Path,
+    token: &str,
+    prices: impl FnOnce() -> Prices,
+    logger: &Logger,
+) -> Result<bool, SyncError> {
+    let install = wow_retail_path.to_string_lossy();
+    let game = crate::open_lots::Game::Retail;
+    if !crate::open_lots::refresh(client, base, game, &install, token, logger).await.changed {
+        return Ok(false);
+    }
+    let Some((import_string, region_string)) = prices() else {
+        logger.info("open lots retail: written with the next prices");
+        return Ok(false);
+    };
+    let lots = crate::open_lots::kept(&install, token);
+    apply_import_string(wow_retail_path, &import_string, region_string.as_deref(), &lots)?;
+    Ok(true)
 }
 
 /// Realm display name -> connected-realm slug, remembered for the process's
@@ -622,8 +660,10 @@ pub async fn sync_once(
             let (region_leg, retry) =
                 crate::region::refresh(client, &region, logger, luafile::now_unix()).await;
             region_retry = retry;
-            match write_prices(Path::new(&config.wow_retail_path), &body, region_leg) {
+            let lots = crate::open_lots::kept(&config.wow_retail_path, config.companion_token.trim());
+            match write_prices(Path::new(&config.wow_retail_path), &body, region_leg, &lots) {
                 Ok(written) => {
+                    *last_import().lock().unwrap_or_else(|p| p.into_inner()) = Some(body);
                     region_summary = written;
                     (true, None)
                 }
@@ -778,6 +818,19 @@ pub async fn sync_once(
         logger,
     )
     .await;
+
+    // The account's open purchase lots, after every retail upload so a sale sent this tick is
+    // counted: same passenger rule.
+    let prices = || {
+        let import = last_import().lock().unwrap_or_else(|p| p.into_inner()).clone()?;
+        Some((import, crate::region::kept_body(&region, luafile::now_unix())))
+    };
+    let token = config.companion_token.trim();
+    match write_open_lots(client, API_BASE, Path::new(&config.wow_retail_path), token, prices, logger).await {
+        Ok(true) => logger.info("open lots retail: written"),
+        Ok(false) => {}
+        Err(e) => logger.error(&format!("open lots retail: {e}")),
+    }
 }
 
 /// One full tick: the Retail leg (`sync_once` — import string, region data, ledger upload, runs,
@@ -1154,7 +1207,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        apply_import_string(&dir, "GCS1;eu;dentarg;1;abc", None).unwrap();
+        apply_import_string(&dir, "GCS1;eu;dentarg;1;abc", None, &[]).unwrap();
 
         let addon_dir = dir.join("Interface").join("AddOns").join("GoldCap_AppData");
         assert!(addon_dir.join("GoldCap_AppData.toc").exists());
@@ -1254,6 +1307,7 @@ mod tests {
             &dir,
             "GCS1;eu;dentarg;1;abc",
             Some(("GCM1;eu;42;I:1=2,3=4".to_string(), summary)),
+            &[],
         );
 
         assert_eq!(written.unwrap(), Some(summary));
@@ -1280,10 +1334,82 @@ mod tests {
             &file,
             "GCS1;eu;dentarg;1;abc",
             Some(("GCM1;eu;42;I:1=2,3=4".to_string(), summary)),
+            &[],
         );
 
         assert!(matches!(written, Err(SyncError::Write(_))), "{written:?}");
         std::fs::remove_file(&file).ok();
+    }
+
+    // ---- the account's open purchase lots ----
+
+    fn lots_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("goldcap-companion-open-lots-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn app_data(dir: &Path) -> String {
+        std::fs::read_to_string(luafile::addon_dir(dir).join(luafile::LUA_FILE_NAME)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn changed_lots_rewrite_retail_with_the_last_prices_and_a_304_writes_nothing() {
+        use crate::forever::tests::serve_forever;
+        use crate::open_lots::tests::{body, ONE_LOT_JSON};
+        let dir = lots_dir("retail");
+        let logger = Logger::new(&dir.join("logs")).unwrap();
+        let client = build_client();
+        let lots = format!(
+            "HTTP/1.1 200 OK\r\nETag: \"r1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body("retail", &[ONE_LOT_JSON]).len(),
+            body("retail", &[ONE_LOT_JSON])
+        );
+        let (base, seen) = serve_forever(vec![lots, "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".into()]);
+        let prices = |import: &str| { let import = import.to_string(); move || Some((import, Some("GCM1;eu;1;I:1=2".to_string()))) };
+
+        // No price write this tick: the lots go in with the prices the file last carried.
+        assert!(write_open_lots(&client, &base, &dir, "tok", prices("GCS1;last"), &logger).await.unwrap());
+        let first = app_data(&dir);
+        assert!(first.starts_with("GoldCap_AppData = { importString = 'GCS1;last', regionString = 'GCM1;eu;1;I:1=2', openLots = { { k = { "), "{first}");
+        assert!(seen.recv().unwrap().to_ascii_lowercase().starts_with("get /v1/ledger/open-lots/companion "));
+
+        // 304: not a byte moves, though the prices given would read otherwise.
+        assert!(!write_open_lots(&client, &base, &dir, "tok", prices("GCS1;other"), &logger).await.unwrap());
+        assert_eq!(app_data(&dir), first);
+
+        // Every later price write carries the kept lots.
+        let key = dir.to_string_lossy();
+        write_prices(&dir, "GCS1;next", None, &crate::open_lots::kept(&key, "tok")).unwrap();
+        assert!(app_data(&dir).contains("openLots = { { k = { "));
+
+        // Unpaired: the lots leave the file, and nothing is asked.
+        assert!(write_open_lots(&client, "http://127.0.0.1:9", &dir, "", prices("GCS1;next"), &logger).await.unwrap());
+        assert_eq!(app_data(&dir).matches("openLots").count(), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn retail_never_writes_forever_lots_and_waits_for_prices_it_does_not_have() {
+        use crate::forever::tests::{answer, serve_forever};
+        use crate::open_lots::tests::{body, ONE_LOT_JSON};
+        let dir = lots_dir("retail-game");
+        let logger = Logger::new(&dir.join("logs")).unwrap();
+        let client = build_client();
+        let (base, _seen) = serve_forever(vec![
+            answer("200 OK", &body("forever", &[ONE_LOT_JSON])),
+            answer("200 OK", &body("retail", &[ONE_LOT_JSON])),
+        ]);
+        // The retail route answering for Forever is refused: nothing kept, nothing written.
+        assert!(!write_open_lots(&client, &base, &dir, "tok", || Some(("GCS1;a".into(), None)), &logger).await.unwrap());
+        assert!(!luafile::addon_dir(&dir).exists());
+        // Lots, but no prices since the app started: nothing written now, the next price write carries them.
+        assert!(!write_open_lots(&client, &base, &dir, "tok", || None, &logger).await.unwrap());
+        assert!(!luafile::addon_dir(&dir).exists());
+        write_prices(&dir, "GCS1;a", None, &crate::open_lots::kept(&dir.to_string_lossy(), "tok")).unwrap();
+        assert!(app_data(&dir).contains(", openLots = { { k = { "));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     // ---- request errors and the import string's retries ----

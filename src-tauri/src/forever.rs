@@ -1458,6 +1458,14 @@ pub async fn sync_forever_at_root(
                 }
             }
         }
+        // The account's open purchase lots, after this install's uploads so a sale sent this tick
+        // is counted: from the Forever route only, with the same token.
+        if !token.is_empty() && !state.installs.get(&key).is_some_and(|e| e.unauthorized) {
+            let lots = crate::open_lots::refresh(client, base, crate::open_lots::Game::Forever, &key, &token, logger).await;
+            if lots.unauthorized {
+                refuse(state.installs.entry(key.clone()).or_default(), &print);
+            }
+        }
         let entry = state.installs.entry(key.clone()).or_default();
         entry.crowd_items = crowd.as_ref().map(|(_, s)| s.items);
         entry.crowd_ts = crowd.as_ref().map(|(_, s)| s.ts);
@@ -1473,6 +1481,7 @@ pub async fn sync_forever_at_root(
         // The cost of items mailed between this install's WoW accounts: local, paired or not, and
         // only from this install's Forever saves.
         let transfers = crate::savedvars::unclaimed_transfers(&game.saved_vars, crate::savedvars::is_forever_file);
+        let open_lots = if can_upload { crate::open_lots::kept(&key, &token) } else { Vec::new() };
         let written = match crate::luafile::write_forever_app_data(
             &crate::luafile::addon_dir(&game.dir),
             interface,
@@ -1480,6 +1489,7 @@ pub async fn sync_forever_at_root(
             can_upload,
             &impacts,
             &transfers,
+            &open_lots,
             now,
         ) {
             Ok(()) => {
@@ -2412,7 +2422,7 @@ pub(crate) mod tests {
         assert!(!forever.contains("forever-booked") && !forever.contains("retail-1"), "{forever}");
 
         // Retail's prices write carries retail's lot alone.
-        crate::sync::apply_import_string(&root.join("_retail_"), "GCS1;eu;x;1;I:1=2", None).unwrap();
+        crate::sync::apply_import_string(&root.join("_retail_"), "GCS1;eu;x;1;I:1=2", None, &[]).unwrap();
         let retail = std::fs::read_to_string(root.join("_retail_/Interface/AddOns/GoldCap_AppData").join(crate::luafile::LUA_FILE_NAME)).unwrap();
         assert!(retail.starts_with("GoldCap_AppData = { importString = 'GCS1;eu;x;1;I:1=2', transfers = { { key = 'retail-1', "), "{retail}");
         assert!(!retail.contains("forever-"), "{retail}");
@@ -2945,6 +2955,54 @@ pub(crate) mod tests {
     fn scan_accepted() -> String {
         answer("200 OK", r#"{"status":"accepted","market":"us-x-horde","items":1,"dropped":0}"#)
     }
+
+    const FOREVER_LOTS: &str = "GET /v1/forever/ledger/open-lots/companion ";
+    const RETAIL_LOTS: &str = "GET /v1/ledger/open-lots/companion ";
+
+    fn open_lots_answer(game: &str, lots: &[&str]) -> String {
+        answer("200 OK", &crate::open_lots::tests::body(game, lots))
+    }
+
+    #[tokio::test]
+    async fn a_forever_install_gets_the_forever_routes_open_lots_after_its_uploads_and_never_retails() {
+        use crate::open_lots::tests::ONE_LOT_JSON;
+        let m = Market::new("open-lots", &horde_fold(1_790_464_249, "Horde"), "tok");
+        let (_, seen) = m
+            .tick(vec![
+                (SCAN, scan_accepted()),
+                (FOREVER_LOTS, open_lots_answer("forever", &[ONE_LOT_JSON])),
+                (RETAIL_LOTS, open_lots_answer("retail", &[ONE_LOT_JSON])),
+            ])
+            .await;
+        let at = |route: &str| seen.iter().position(|l| l.starts_with(route));
+        assert!(at(SCAN).unwrap() < at(FOREVER_LOTS).unwrap(), "{seen:?}");
+        assert_eq!(at(RETAIL_LOTS), None, "{seen:?}");
+        let lua = m.app_data();
+        assert!(lua.contains(", openLots = { { k = { 'mail\u{1}eu\u{1}Zul\\'jin-Tarren Mill\u{1}42', 'buyrun\u{1}x' }, c = 'Zul\\'jin-Tarren Mill', r = 'eu', i = 210796, "), "{lua}");
+        assert!(!m.root.join("_retail_").exists(), "a retail install gets nothing from the Forever leg");
+
+        // The Forever route answering for retail is refused: the last good lots are written again.
+        let retail_lot = ONE_LOT_JSON.replace("210796", "777");
+        let (_, seen) = m.tick(vec![(FOREVER_LOTS, open_lots_answer("retail", &[&retail_lot]))]).await;
+        assert!(seen.iter().any(|l| l.starts_with(FOREVER_LOTS)), "{seen:?}");
+        let lua = m.app_data();
+        assert!(lua.contains("i = 210796,") && !lua.contains("i = 777,"), "{lua}");
+
+        // A 401 refuses the pairing as an upload's does, and the lots go.
+        let (state, _) = m.tick(vec![(FOREVER_LOTS, answer("401 Unauthorized", r#"{"error":"unauthorized"}"#))]).await;
+        assert!(state.installs[&m.install_key()].unauthorized);
+        let lua = m.app_data();
+        assert!(!lua.contains("openLots") && !lua.contains("foreverUpload"), "{lua}");
+    }
+
+    #[tokio::test]
+    async fn an_unpaired_forever_install_asks_for_no_open_lots_and_writes_none() {
+        let m = Market::new("open-lots-unpaired", &horde_fold(1_790_464_249, "Horde"), "");
+        let lots = open_lots_answer("forever", &[crate::open_lots::tests::ONE_LOT_JSON]);
+        let (_, seen) = m.tick(vec![(FOREVER_LOTS, lots)]).await;
+        assert!(!seen.iter().any(|l| l.starts_with(FOREVER_LOTS)), "{seen:?}");
+        assert!(!m.app_data().contains("openLots"));
+    }
     fn gear_found(body: &str) -> String {
         gear_answer(body, "W/\"gcg-us-x-horde-1\"")
     }
@@ -3326,6 +3384,7 @@ pub(crate) mod tests {
             answer("200 OK", r#"{"status":"accepted","market":"us-beta-classic-beta-pve-2-horde","items":1974,"dropped":0}"#),
             answer("200 OK", "{}"), // the ledger rows of the file
             answer("500 Internal Server Error", "{}"), // the crowd prices: not this test's business
+            answer("500 Internal Server Error", "{}"), // the open lots: not this test's business
             answer("200 OK", runs),
         ]);
         sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 1).await;
@@ -3394,26 +3453,29 @@ pub(crate) mod tests {
             answer("200 OK", r#"{"accepted":1,"stored":1}"#),
             answer("200 OK", "{}"),
             answer("200 OK", r#"{"accepted":2,"skipped":0}"#),
+            answer("500 Internal Server Error", "{}"), // the open lots: not this test's business
             answer("200 OK", r#"{"v":3,"generatedAt":"2026-10-01T10:00:00.000Z","plan":"free","freeLines":5,"game":"forever","runs":[]}"#),
         ]);
         let state = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 1).await;
         let first: Vec<String> = seen.try_iter().collect();
-        assert_eq!(first.len(), 4, "{first:?}");
+        assert_eq!(first.len(), 5, "{first:?}");
         assert!(first[0].to_ascii_lowercase().starts_with("post /v1/forever/run-purchases "), "{first:?}");
         assert!(first[1].to_ascii_lowercase().starts_with("post /v1/forever/ledger/upload "), "{first:?}");
         assert!(first[2].to_ascii_lowercase().starts_with("post /v1/forever/sources "), "{first:?}");
         assert!(first[2].contains(r#""locale":"enUS""#) && first[2].contains(r#""npc":11044"#) && first[2].contains(r#""npc":3534"#), "{first:?}");
-        assert!(first[3].starts_with("GET /v1/lists/companion?game=forever "), "{first:?}");
+        assert!(first[3].starts_with("GET /v1/forever/ledger/open-lots/companion "), "{first:?}");
+        assert!(first[4].starts_with("GET /v1/lists/companion?game=forever "), "{first:?}");
         let key = sv.to_string_lossy().into_owned();
         let want: BTreeMap<String, i64> = [("t:11044".to_string(), 1794681535), ("v:3534".to_string(), 1794700233)].into();
         assert_eq!(state.sources_sent.get(&key), Some(&want));
         assert!(state.sources_stamps.contains_key(&key));
-        // Same file next tick: not re-read, not re-sent. Only the lists are asked for again.
-        let (base, seen) = serve_forever(vec![answer("200 OK", r#"{"v":3,"generatedAt":"2026-10-01T10:00:00.000Z","plan":"free","freeLines":5,"game":"forever","runs":[]}"#), answer("200 OK", "{}")]);
+        // Same file next tick: not re-read, not re-sent. Only the open lots and the lists are asked for again.
+        let (base, seen) = serve_forever(vec![answer("500 Internal Server Error", "{}"), answer("200 OK", r#"{"v":3,"generatedAt":"2026-10-01T10:00:00.000Z","plan":"free","freeLines":5,"game":"forever","runs":[]}"#), answer("200 OK", "{}")]);
         let again = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 2).await;
         let second: Vec<String> = seen.try_iter().collect();
-        assert_eq!(second.len(), 1, "{second:?}");
-        assert!(second[0].starts_with("GET /v1/lists/companion"), "{second:?}");
+        assert_eq!(second.len(), 2, "{second:?}");
+        assert!(second[0].starts_with("GET /v1/forever/ledger/open-lots/companion "), "{second:?}");
+        assert!(second[1].starts_with("GET /v1/lists/companion"), "{second:?}");
         assert_eq!(again.sources_sent.get(&key), Some(&want));
         std::fs::remove_dir_all(&root).ok();
     }
@@ -3433,23 +3495,24 @@ pub(crate) mod tests {
         assert!(unpaired.loot_sent.is_empty() && unpaired.loot_stamps.is_empty());
 
         let config = crate::config::Config { companion_token: "tok".into(), ..crate::config::Config::default() };
-        let (base, seen) = serve_forever(vec![answer("200 OK", r#"{"stored":1}"#), answer("200 OK", lists)]);
+        let (base, seen) = serve_forever(vec![answer("200 OK", r#"{"stored":1}"#), answer("500 Internal Server Error", "{}"), answer("200 OK", lists)]);
         let state = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 2).await;
         let first: Vec<String> = seen.try_iter().collect();
-        assert_eq!(first.len(), 2, "{first:?}");
+        assert_eq!(first.len(), 3, "{first:?}");
         assert!(first[0].to_ascii_lowercase().starts_with("post /v1/forever/loot "), "{first:?}");
         assert!(first[0].contains(r#""installId":"0123456789abcdef","gen":1,"region":3,"build":"1.60.1.70938""#), "{first:?}");
-        assert!(first[1].starts_with("GET /v1/lists/companion?game=forever "), "{first:?}");
+        assert!(first[1].starts_with("GET /v1/forever/ledger/open-lots/companion "), "{first:?}");
+        assert!(first[2].starts_with("GET /v1/lists/companion?game=forever "), "{first:?}");
         let key = sv.to_string_lossy().into_owned();
         assert_eq!(state.loot_sent.get(&key).map(|s| s.keys().cloned().collect::<Vec<_>>()), Some(vec!["0123456789abcdef:1".to_string()]));
         assert!(state.loot_stamps.contains_key(&key));
 
-        // Same file next tick: not re-read, not re-sent. Only the lists are asked for again.
-        let (base, seen) = serve_forever(vec![answer("200 OK", lists), answer("200 OK", "{}")]);
+        // Same file next tick: not re-read, not re-sent. Only the open lots and the lists are asked for again.
+        let (base, seen) = serve_forever(vec![answer("500 Internal Server Error", "{}"), answer("200 OK", lists), answer("200 OK", "{}")]);
         let again = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 3).await;
         let second: Vec<String> = seen.try_iter().collect();
-        assert_eq!(second.len(), 1, "{second:?}");
-        assert!(second[0].starts_with("GET /v1/lists/companion"), "{second:?}");
+        assert_eq!(second.len(), 2, "{second:?}");
+        assert!(second[1].starts_with("GET /v1/lists/companion"), "{second:?}");
         assert_eq!(again.loot_sent.get(&key), state.loot_sent.get(&key));
 
         // A refused token marks the install, as every other Forever route does. The new count has
