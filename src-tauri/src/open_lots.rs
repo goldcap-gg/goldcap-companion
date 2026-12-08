@@ -83,7 +83,7 @@ pub fn parse(body: &str, game: Game) -> Result<Vec<OpenLot>, String> {
 }
 
 fn open_lot(w: WireLot) -> Option<OpenLot> {
-    let sane = !w.keys.is_empty() && !w.character.is_empty() && w.item_id > 0 && w.open > 0 && w.open_cost >= 0;
+    let sane = !w.character.is_empty() && w.item_id > 0 && w.open > 0 && w.open_cost >= 0;
     sane.then_some(())?;
     Some(OpenLot {
         bought_at: crate::ledger_summary::parse_iso_utc(&w.bought_at)?,
@@ -271,6 +271,13 @@ pub(crate) mod tests {
             let lots = parse(&body("retail", &[b, ONE_LOT_JSON]), Game::Retail).unwrap();
             assert_eq!(lots, vec![one_lot()], "{b}");
         }
+    }
+
+    #[test]
+    fn a_lot_without_keys_is_kept_the_addon_sees_it_as_foreign() {
+        let keyless = ONE_LOT_JSON.replace(r#"["mail\u0001eu\u0001Zul'jin-Tarren Mill\u000142", "buyrun\u0001x"]"#, "[]");
+        let lots = parse(&body("retail", &[&keyless]), Game::Retail).unwrap();
+        assert_eq!(lots, vec![OpenLot { keys: vec![], ..one_lot() }]);
     }
 
     #[test]
