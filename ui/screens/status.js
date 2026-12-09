@@ -17,6 +17,8 @@ import {
   GEAR_FREE_TEXT,
   PAIR_HOW,
   addonCard,
+  hasPro,
+  PRO_BADGE_TITLE,
 } from "../lib/format.js";
 import { brandMarkSvg } from "../lib/brandMark.js";
 import { ICON, el, wowIcon, addonIcon, portrait, glyph, orb, outIcon } from "../lib/art.js";
@@ -157,7 +159,11 @@ export function render(root, ctx) {
   const head = el("header", "hero-head");
   const brand = el("div", "brand-row");
   brand.innerHTML = brandMarkSvg(26);
-  brand.append(el("span", "brand-name", "GoldCap"));
+  // The paired account's Pro, beside the name: shown once goldcap.gg has said so.
+  const proBadge = el("span", "badge brand-badge", "PRO");
+  proBadge.title = PRO_BADGE_TITLE;
+  proBadge.hidden = true;
+  brand.append(el("span", "brand-name", "GoldCap"), proBadge);
   const settings = el("button", "ibtn");
   settings.type = "button";
   settings.title = "Settings";
@@ -318,6 +324,7 @@ export function render(root, ctx) {
     heroOrb.replaceWith(nextOrb);
     heroOrb = nextOrb;
     heroTitle.textContent = hero.title;
+    proBadge.hidden = !hasPro(s);
 
     // The addon in each game install goes on the plate of the game it sits in: a Forever plate
     // takes the line for its own folder, the Retail plate the Retail one.

@@ -576,13 +576,14 @@ const tarrenMill = {
 
 FIXTURES["design: Status, Pro account"] = {
   config: { ...forever, realmSlug: "", realmAuto: true },
-  status: { ...tarrenMill, games: [thunderfury({})], addons: [foreverAddon({}), addon41({})] },
+  status: { ...tarrenMill, accountPlan: "pro", games: [thunderfury({})], addons: [foreverAddon({}), addon41({})] },
 };
 
 FIXTURES["design: Status, free account"] = {
   config: { ...forever, realmSlug: "", realmAuto: true },
   status: {
     ...tarrenMill,
+    accountPlan: "free",
     games: [thunderfury({ gear: { state: "notPro", items: null, writtenAt: null, fetchedAt: null } })],
     addons: [foreverAddon({}), addon41({})],
   },
@@ -610,6 +611,8 @@ FIXTURES["design: pairing refused"] = {
   config: { ...forever, realmSlug: "", realmAuto: true },
   status: {
     ...tarrenMill,
+    // Pro as last heard, and still no badge: a refused pairing shows no plan.
+    accountPlan: "pro",
     pairingRefused: true,
     ledger: stage("broken", NOW - 3 * 86400, "Pairing refused", "Your sales wait on this computer until you pair again."),
     games: [thunderfury({

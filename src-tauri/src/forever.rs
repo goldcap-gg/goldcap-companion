@@ -1532,6 +1532,10 @@ pub async fn sync_forever_at_root(
         // beside AppData.lua. Only while paired and trusted; a failure keeps the previous file.
         if can_upload {
             let fetched = crate::runs::fetch_forever_runs(client, base, &token, market.as_deref()).await;
+            // The account's plan, for the window's PRO badge: the same on every game's answer.
+            if let Ok(runs) = &fetched {
+                crate::account::note(crate::account::plan_store(), &token, &runs.plan);
+            }
             if let Err(e) = crate::runs::apply_forever_fetch_result(&crate::luafile::addon_dir(&game.dir), fetched, now) {
                 logger.error(&format!("forever runs for {}: {e}", game.folder));
             }
@@ -2673,6 +2677,34 @@ pub(crate) mod tests {
         // Same file next tick: not re-read, not re-sent (nothing listens on port 9 anyway).
         let again = sync_forever_at_root(&crate::sync::build_client(), "http://127.0.0.1:9", &root, &config, &logger, &root.join("s.json"), &store, 2).await;
         assert_eq!(again.owned_lots_sent.get(&key).map(|s| s.len()), Some(1));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn the_forever_lists_answer_names_the_accounts_plan_and_a_failed_one_keeps_it() {
+        let root = machine("forever-plan");
+        put(&root, "_forever_", r#"GoldCapDB = { client = { interface = 16001, build = "1.60.1.70938", regionId = 3 }, ownedLots = {
+          { auctionID = 101, itemID = 2589, isCommodity = true, quantity = 20, unitPrice = 1500, char = "Alice-CAMWOW EU5 Realm 7 PvE", region = "eu", seenAt = 1794653802, expiresAt = 1794680006 } } }"#);
+        // A token of its own: the plan store is the process's, shared with every other test.
+        let token = "tok-forever-plan";
+        let config = crate::config::Config { companion_token: token.into(), ..crate::config::Config::default() };
+        let logger = crate::logging::Logger::new(&root.join("logs")).unwrap();
+        let store = std::sync::Mutex::new(std::collections::HashMap::new());
+        // The tick's own order: the auctions go up, the open lots come down, then the lists.
+        let (base, seen) = serve_forever(vec![
+            answer("200 OK", r#"{"accepted":1,"updated":0,"gone":0}"#),
+            answer("404 Not Found", "{}"),
+            answer("200 OK", r#"{"v":3,"generatedAt":"2026-10-01T10:00:00.000Z","plan":"pro","freeLines":5,"game":"forever","runs":[]}"#),
+        ]);
+        sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 1).await;
+        let asked: Vec<String> = seen.try_iter().collect();
+        assert!(asked[1].starts_with("GET /v1/forever/ledger/open-lots/companion "), "{asked:?}");
+        assert!(asked[2].starts_with("GET /v1/lists/companion?game=forever"), "{asked:?}");
+        let plans = crate::account::plan_store();
+        assert_eq!(crate::account::plan_for(plans, token), Some(crate::account::Plan::Pro));
+        // The site cannot be reached next tick: Pro stays Pro, it never reads as Free.
+        sync_forever_at_root(&crate::sync::build_client(), "http://127.0.0.1:9", &root, &config, &logger, &root.join("s.json"), &store, 2).await;
+        assert_eq!(crate::account::plan_for(plans, token), Some(crate::account::Plan::Pro));
         std::fs::remove_dir_all(&root).ok();
     }
 

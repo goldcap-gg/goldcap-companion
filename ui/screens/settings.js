@@ -1,4 +1,4 @@
-import { formatPairCode, foreverRootPatch, accountState, PAIR_HOW } from "../lib/format.js";
+import { formatPairCode, foreverRootPatch, accountState, hasPro, PAIR_HOW } from "../lib/format.js";
 import { ICON, el as tag, wowIcon, addonIcon, portrait, glyph, outIcon, backIcon } from "../lib/art.js";
 
 const PRESET_INTERVALS = [15, 30, 60];
@@ -27,6 +27,9 @@ export function render(el, ctx) {
   // From the status snapshot, read once on entry: goldcap.gg refused the saved pairing (so the
   // Account group must not say "Paired"), and the app's own version for the Updates group.
   let refused = false;
+  // The saved pairing's account has Pro (hasPro). Belongs to the pairing it was read for: a pair or
+  // an unpair here drops it until the Status window hears from goldcap.gg again.
+  let pro = false;
   let appVersion = "";
   // Set by dispose(). Every async handler below checks this right after its own await(s), so a
   // save, detect or pair that resolves after the player has left the screen cannot toast, repaint
@@ -556,7 +559,7 @@ export function render(el, ctx) {
 
       accountBody.replaceChildren();
       const paired = config.companionToken.trim() !== "";
-      const { tone, text } = accountState(paired, refused);
+      const { tone, text } = accountState(paired, refused, pro);
 
       const line = tag("div", `account-line${tone === "broken" ? " refused" : ""}`);
       line.style.alignItems = "flex-start";
@@ -609,6 +612,7 @@ export function render(el, ctx) {
             if (disposed) return;
             config = { ...config, companionToken: "" };
             refused = false;
+            pro = false;
             ctx.toast("Unpaired");
             paintAccount(true);
           } catch (e) {
@@ -659,6 +663,7 @@ export function render(el, ctx) {
             config = await ctx.api.getConfig();
             if (disposed) return;
             refused = false;
+            pro = false;
             ctx.toast("Paired with goldcap.gg");
             paintAccount(true);
           } catch (e) {
@@ -693,6 +698,7 @@ export function render(el, ctx) {
       try {
         const s = await ctx.api.getStatus();
         refused = Boolean(s.pairingRefused);
+        pro = hasPro(s);
         appVersion = s.version ?? "";
       } catch {
         /* the screen still works without them */

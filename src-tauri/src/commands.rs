@@ -203,6 +203,7 @@ pub fn get_status(state: State<AppState>) -> crate::status::StatusSnapshot {
         .clone();
     let health = crate::health::inspect(Path::new(&config.wow_retail_path));
     let mut snapshot = crate::status::build(&config, &status, &health, crate::luafile::now_unix());
+    snapshot.account_plan = crate::account::plan_for(crate::account::plan_store(), &config.companion_token);
     if let Some(dir) = state.config_path.parent() {
         snapshot.games = crate::forever::ForeverState::load_from(&dir.join(crate::forever::STATE_FILE_NAME)).games;
         snapshot.pairing_refused = crate::status::pairing_refused(&config, &status.upload, &snapshot.games);

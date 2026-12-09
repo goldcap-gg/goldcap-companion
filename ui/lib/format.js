@@ -409,13 +409,22 @@ export function connectLead(draft) {
 }
 
 // What the Account section says, and in which tone, from the saved token and the snapshot.
-export function accountState(paired, refused) {
+// The PRO badge: the paired account has Pro on goldcap.gg (paying, a trial or a pass), as the site
+// last told this pairing. Never while unpaired or refused, and never before the site has said.
+export function hasPro(s) {
+  return Boolean(s?.paired && !s.pairingRefused && s.accountPlan === "pro");
+}
+
+export const PRO_BADGE_TITLE = "Pro is active on your goldcap.gg account";
+
+export function accountState(paired, refused, pro = false) {
   if (paired && refused) {
     return {
       tone: "broken",
       text: "Pairing refused. goldcap.gg no longer takes this computer's pairing: get a new code on goldcap.gg and pair again.",
     };
   }
+  if (paired && pro) return { tone: "ok", text: "Paired with your Pro account. Your ledger uploads on every sync." };
   if (paired) return { tone: "ok", text: "Paired. Your ledger uploads on every sync." };
   return {
     tone: "idle",

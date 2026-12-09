@@ -70,6 +70,9 @@ pub struct StatusSnapshot {
     /// by itself.
     pub region_hint: Option<String>,
     pub version: String,
+    /// The paired account's plan as goldcap.gg last named it to this pairing, `None` while it
+    /// has not (unpaired, or no answer yet). Filled by `get_status` from `account::plan_store`.
+    pub account_plan: Option<crate::account::Plan>,
     pub games: Vec<crate::forever::GameStatus>,
     /// Who looks after the GoldCap addon in each game install; filled from the
     /// addon install's state file by `get_status`.
@@ -243,6 +246,7 @@ pub fn build(
             .filter(|r| config.retail_enabled && config.realm_auto && *r != config.region)
             .map(|r| r.to_string()),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        account_plan: None,
         games: Vec::new(),
         addons: Vec::new(),
     }
@@ -788,7 +792,7 @@ mod tests {
         for key in [
             "configured", "paired", "retailEnabled", "foreverEnabled", "region", "realmSlug", "realmAuto", "realmName",
             "pairingRefused", "siteUnreachable", "syncing", "nextTickAt", "prices", "addon", "ledger", "marketItems",
-            "regionHint", "version", "games", "addons",
+            "regionHint", "version", "accountPlan", "games", "addons",
         ] {
             assert!(json.get(key).is_some(), "snapshot has no {key}: {json}");
         }
