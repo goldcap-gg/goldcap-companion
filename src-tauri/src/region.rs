@@ -176,6 +176,12 @@ pub(crate) async fn fetch_capped(
     Ok(Fetched::Fresh { body, etag })
 }
 
+/// The body the last region leg would write for `region` now (`to_write`), for a write of
+/// `AppData.lua` that has no region leg of its own.
+pub fn kept_body(region: &str, now: i64) -> Option<String> {
+    to_write(kept_store().lock().unwrap_or_else(|p| p.into_inner()).as_ref(), region, now).map(str::to_string)
+}
+
 /// The last good payload, for the life of the process.
 fn kept_store() -> &'static Mutex<Option<KeptPayload>> {
     static KEPT: OnceLock<Mutex<Option<KeptPayload>>> = OnceLock::new();
@@ -599,7 +605,7 @@ mod tests {
 
         let wow = dir.join("wow");
         std::fs::create_dir_all(&wow).unwrap();
-        let written = crate::sync::write_prices(&wow, "GCS1;eu;dentarg;1;abc", leg);
+        let written = crate::sync::write_prices(&wow, "GCS1;eu;dentarg;1;abc", leg, &[]);
         assert_eq!(written.unwrap(), None);
         let lua = crate::luafile::addon_dir(&wow).join(crate::luafile::LUA_FILE_NAME);
         let contents = std::fs::read_to_string(lua).unwrap();

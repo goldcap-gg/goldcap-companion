@@ -20,6 +20,7 @@ mod games;
 mod health;
 mod holdings;
 mod ledger_summary;
+mod open_lots;
 #[cfg(target_os = "linux")]
 mod linux_env;
 mod logging;

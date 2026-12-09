@@ -4,6 +4,10 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.31.0 (2026-12-09)
+
+- With the Companion on two computers, the GoldCap addon now knows what items bought on the other computer cost, once it has the matching addon release.
+
 ## 1.30.0 (2026-12-07)
 
 - With two WoW accounts on this computer, the cost of items you mail from one to the other now follows the items in the GoldCap addon, once both have the matching addon release (0.51.0).

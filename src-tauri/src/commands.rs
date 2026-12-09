@@ -321,7 +321,11 @@ pub fn unpair(app: AppHandle, state: State<AppState>) -> Result<(), String> {
         }
     }
 
-    save_config(app, state, config)
+    save_config(app, state.clone(), config)?;
+    // The open purchase lots in AppData.lua belong to the account just unpaired: the sync that
+    // follows writes the file without them.
+    let _ = state.trigger_tx.try_send(());
+    Ok(())
 }
 
 /// Opens the page that issues pairing codes in the user's browser. The URL

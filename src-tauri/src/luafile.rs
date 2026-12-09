@@ -2,7 +2,8 @@
 //! game: a static `.toc` plus a regenerated `AppData.lua` carrying the
 //! latest GCS1 import string and, when the companion holds a fresh one, the
 //! whole-market region payload (GCM1, `region.rs`) as `regionString`, and the cost of items
-//! mailed between the install's WoW accounts as `transfers`. See
+//! mailed between the install's WoW accounts as `transfers`, and the account's open purchase lots
+//! on goldcap.gg as `openLots`. See
 //! `docs/superpowers/plans/2026-07-12-goldcap-companion-v1.md`.
 
 use std::fs;
@@ -10,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::open_lots::OpenLot;
 use crate::savedvars::TransferLot;
 
 pub const ADDON_DIR_NAME: &str = "GoldCap_AppData";
@@ -79,12 +81,14 @@ pub fn escape_lua_string(s: &str) -> String {
 /// Renders `AppData.lua`'s contents:
 /// `GoldCap_AppData = { importString = '...', writtenAt = 1752345678 }`, plus
 /// `regionString = '...'` between the two when the companion holds a region payload
-/// (`region.rs`), then `transfers` (`render_transfers`) when there is a lot to carry. Without
-/// either the file is byte-identical to a build that never had them.
+/// (`region.rs`), then `transfers` (`render_transfers`) when there is a lot to carry, then
+/// `openLots` (`render_open_lots`) when there is one. Without any of them the file is
+/// byte-identical to a build that never had them.
 pub fn render_app_data_lua(
     import_string: &str,
     region_string: Option<&str>,
     transfers: &[TransferLot],
+    open_lots: &[OpenLot],
     written_at: i64,
 ) -> String {
     let mut fields = vec![format!("importString = '{}'", escape_lua_string(import_string))];
@@ -92,6 +96,7 @@ pub fn render_app_data_lua(
         fields.push(format!("regionString = '{}'", escape_lua_string(region)));
     }
     fields.extend(render_transfers(transfers, written_at));
+    fields.extend(render_open_lots(open_lots));
     fields.push(format!("writtenAt = {written_at}"));
     format!("GoldCap_AppData = {{ {} }}\n", fields.join(", "))
 }
@@ -150,6 +155,34 @@ fn render_transfers(lots: &[TransferLot], written_at: i64) -> Option<String> {
     Some(format!("transfers = {{ {} }}", entries.join(", ")))
 }
 
+/// `openLots = { { k = { '...' }, c = '...', r = '...', i = 1, o = 1, t = 1, at = 1, s = '...' } }`:
+/// the account's open purchase lots on goldcap.gg (`open_lots`), keys, character, region, itemId,
+/// open units, their cost, bought-at time and source, in the order kept (oldest first). Every
+/// string escaped as `transfers`' are. None (no key at all) without a lot.
+fn render_open_lots(lots: &[OpenLot]) -> Option<String> {
+    if lots.is_empty() {
+        return None;
+    }
+    let entries: Vec<String> = lots
+        .iter()
+        .map(|l| {
+            let keys: Vec<String> = l.keys.iter().map(|k| format!("'{}'", escape_lua_string(k))).collect();
+            format!(
+                "{{ k = {{ {} }}, c = '{}', r = '{}', i = {}, o = {}, t = {}, at = {}, s = '{}' }}",
+                keys.join(", "),
+                escape_lua_string(&l.character),
+                escape_lua_string(&l.region),
+                l.item_id,
+                l.open,
+                l.open_cost,
+                l.bought_at,
+                escape_lua_string(&l.source)
+            )
+        })
+        .collect();
+    Some(format!("openLots = {{ {} }}", entries.join(", ")))
+}
+
 pub fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -200,9 +233,10 @@ pub fn write_app_data_lua(
     import_string: &str,
     region_string: Option<&str>,
     transfers: &[TransferLot],
+    open_lots: &[OpenLot],
     written_at: i64,
 ) -> io::Result<()> {
-    let contents = render_app_data_lua(import_string, region_string, transfers, written_at);
+    let contents = render_app_data_lua(import_string, region_string, transfers, open_lots, written_at);
     write_atomic(&dir.join(LUA_FILE_NAME), &contents)
 }
 
@@ -283,13 +317,15 @@ fn render_impacts(impacts: &[crate::forever::ScanImpact], written_at: i64) -> Op
 /// `foreverUpload` — this companion is paired and sends this install's scans (the addon says
 /// "shared on your next /reload" only then); `foreverImpact` — what the player's own scans
 /// changed (`render_impacts`), only while any is fresh; `transfers` (`render_transfers`) from
-/// this install's own Forever saves, only while a lot is left to carry. No retail key is ever
+/// this install's own Forever saves, only while a lot is left to carry; `openLots`
+/// (`render_open_lots`) from the Forever route only, while there is one. No retail key is ever
 /// written here.
 pub fn render_forever_app_data_lua(
     forever_string: Option<&str>,
     uploads: bool,
     impacts: &[crate::forever::ScanImpact],
     transfers: &[TransferLot],
+    open_lots: &[OpenLot],
     written_at: i64,
 ) -> String {
     let mut fields = Vec::new();
@@ -301,6 +337,7 @@ pub fn render_forever_app_data_lua(
     }
     fields.extend(render_impacts(impacts, written_at));
     fields.extend(render_transfers(transfers, written_at));
+    fields.extend(render_open_lots(open_lots));
     fields.push(format!("writtenAt = {written_at}"));
     format!("GoldCap_AppData = {{ {} }}\n", fields.join(", "))
 }
@@ -308,6 +345,7 @@ pub fn render_forever_app_data_lua(
 /// The Forever install's `GoldCap_AppData`: its `_Camelot.toc` (written only when it differs)
 /// and `AppData.lua` (atomic). Nothing else: no retail toc, no LedgerSummary.lua; `Runs.lua` is written by the Forever leg
 /// itself through `runs::apply_forever_fetch_result`.
+#[allow(clippy::too_many_arguments)]
 pub fn write_forever_app_data(
     dir: &Path,
     interface: i64,
@@ -315,6 +353,7 @@ pub fn write_forever_app_data(
     uploads: bool,
     impacts: &[crate::forever::ScanImpact],
     transfers: &[TransferLot],
+    open_lots: &[OpenLot],
     written_at: i64,
 ) -> io::Result<()> {
     fs::create_dir_all(dir)?;
@@ -325,7 +364,7 @@ pub fn write_forever_app_data(
     }
     write_atomic(
         &dir.join(LUA_FILE_NAME),
-        &render_forever_app_data_lua(forever_string, uploads, impacts, transfers, written_at),
+        &render_forever_app_data_lua(forever_string, uploads, impacts, transfers, open_lots, written_at),
     )
 }
 
@@ -374,7 +413,7 @@ mod tests {
 
     #[test]
     fn render_app_data_lua_matches_expected_shape() {
-        let rendered = render_app_data_lua("GCS1;eu;dentarg;1;abc", None, &[], 1_752_345_678);
+        let rendered = render_app_data_lua("GCS1;eu;dentarg;1;abc", None, &[], &[], 1_752_345_678);
         assert_eq!(
             rendered,
             "GoldCap_AppData = { importString = 'GCS1;eu;dentarg;1;abc', writtenAt = 1752345678 }\n"
@@ -387,6 +426,7 @@ mod tests {
             "GCS1;eu;dentarg;1;abc",
             Some("GCM1;eu;1789819200;I:1=2"),
             &[],
+            &[],
             42,
         );
         assert_eq!(
@@ -397,14 +437,14 @@ mod tests {
 
     #[test]
     fn render_app_data_lua_escapes_embedded_quote() {
-        let rendered = render_app_data_lua("GCS1;it's-fine", None, &[], 1);
+        let rendered = render_app_data_lua("GCS1;it's-fine", None, &[], &[], 1);
         assert!(rendered.contains(r"GCS1;it\'s-fine"));
     }
 
     #[test]
     fn render_app_data_lua_escapes_the_region_string_too() {
         // Quote, backslash, both line breaks and a NUL: the NUL is dropped, the rest escaped.
-        let rendered = render_app_data_lua("GCS1;a", Some("GCM1;it's\\\n\r\0fine"), &[], 1);
+        let rendered = render_app_data_lua("GCS1;a", Some("GCM1;it's\\\n\r\0fine"), &[], &[], 1);
         assert!(
             rendered.contains(r"regionString = 'GCM1;it\'s\\\n\rfine'"),
             "{rendered}"
@@ -498,7 +538,7 @@ mod tests {
     fn write_app_data_lua_writes_expected_file() {
         let dir = temp_dir("appdata");
         fs::create_dir_all(&dir).unwrap();
-        write_app_data_lua(&dir, "GCS1;eu;dentarg;1;abc", None, &[], 42).unwrap();
+        write_app_data_lua(&dir, "GCS1;eu;dentarg;1;abc", None, &[], &[], 42).unwrap();
 
         let contents = fs::read_to_string(dir.join(LUA_FILE_NAME)).unwrap();
         assert_eq!(
@@ -512,7 +552,7 @@ mod tests {
     fn write_app_data_lua_writes_the_region_string_atomically() {
         let dir = temp_dir("appdata-region");
         fs::create_dir_all(&dir).unwrap();
-        write_app_data_lua(&dir, "GCS1;eu;dentarg;1;abc", Some("GCM1;eu;1;I:1=2"), &[], 42).unwrap();
+        write_app_data_lua(&dir, "GCS1;eu;dentarg;1;abc", Some("GCM1;eu;1;I:1=2"), &[], &[], 42).unwrap();
 
         let contents = fs::read_to_string(dir.join(LUA_FILE_NAME)).unwrap();
         assert!(contents.contains("regionString = 'GCM1;eu;1;I:1=2'"));
@@ -589,7 +629,7 @@ mod tests {
     #[test]
     fn a_forever_install_gets_its_own_toc_and_nothing_retail() {
         let dir = temp_dir("forever-appdata");
-        write_forever_app_data(&dir, 16001, Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), true, &[], &[], 1790000000).unwrap();
+        write_forever_app_data(&dir, 16001, Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), true, &[], &[], &[], 1790000000).unwrap();
         let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, vec!["AppData.lua".to_string(), FOREVER_TOC_FILE_NAME.to_string()]);
@@ -603,11 +643,11 @@ mod tests {
 
     #[test]
     fn a_forever_install_without_prices_or_pairing_still_says_the_companion_is_there() {
-        assert_eq!(render_forever_app_data_lua(None, false, &[], &[], 5), "GoldCap_AppData = { writtenAt = 5 }\n");
-        assert_eq!(render_forever_app_data_lua(None, true, &[], &[], 5), "GoldCap_AppData = { foreverUpload = true, writtenAt = 5 }\n");
+        assert_eq!(render_forever_app_data_lua(None, false, &[], &[], &[], 5), "GoldCap_AppData = { writtenAt = 5 }\n");
+        assert_eq!(render_forever_app_data_lua(None, true, &[], &[], &[], 5), "GoldCap_AppData = { foreverUpload = true, writtenAt = 5 }\n");
         // A realm with a quote survives the Lua string.
         assert_eq!(
-            render_forever_app_data_lua(Some("GCF1;s;90;Zul'jin;-;1;I:1=2=2===3=1=0"), false, &[], &[], 5),
+            render_forever_app_data_lua(Some("GCF1;s;90;Zul'jin;-;1;I:1=2=2===3=1=0"), false, &[], &[], &[], 5),
             "GoldCap_AppData = { foreverString = 'GCF1;s;90;Zul\\'jin;-;1;I:1=2=2===3=1=0', writtenAt = 5 }\n"
         );
     }
@@ -623,7 +663,7 @@ mod tests {
         let newer = impact(1790464249, now - 60, 412, 38, false, "Zul'jin", None);
         // Input order does not matter: the newest send is first.
         assert_eq!(
-            render_forever_app_data_lua(None, true, &[older.clone(), newer.clone()], &[], now),
+            render_forever_app_data_lua(None, true, &[older.clone(), newer.clone()], &[], &[], now),
             format!("GoldCap_AppData = {{ foreverUpload = true, foreverImpact = {{ \
 {{ at = 1790464249, updated = 412, onlyYours = 38, realm = 'Zul\\'jin' }}, \
 {{ at = 1790461000, updated = 2210, onlyYours = 2210, first = true, realm = 'Classic Beta PvE 2', faction = 'Horde' }} }}, writtenAt = {now} }}\n")
@@ -636,32 +676,32 @@ mod tests {
         let stale = impact(1, now - crate::forever::CROWD_MAX_AGE_SECS - 1, 5, 1, false, "R", None);
         let edge = impact(2, now - crate::forever::CROWD_MAX_AGE_SECS, 5, 1, false, "R", None);
         // Only stale ones: nothing is written, the bytes are 1.15.0's.
-        assert_eq!(render_forever_app_data_lua(None, true, std::slice::from_ref(&stale), &[], now), format!("GoldCap_AppData = {{ foreverUpload = true, writtenAt = {now} }}\n"));
-        let lua = render_forever_app_data_lua(None, false, &[stale, edge], &[], now);
+        assert_eq!(render_forever_app_data_lua(None, true, std::slice::from_ref(&stale), &[], &[], now), format!("GoldCap_AppData = {{ foreverUpload = true, writtenAt = {now} }}\n"));
+        let lua = render_forever_app_data_lua(None, false, &[stale, edge], &[], &[], now);
         assert_eq!(lua.matches("{ at = ").count(), 1);
         assert!(lua.contains("at = 2,"));
         let many: Vec<_> = (0..6).map(|i| impact(100 + i, now - 10 * (i + 1), 5, 1, false, "R", None)).collect();
-        let lua = render_forever_app_data_lua(None, false, &many, &[], now);
+        let lua = render_forever_app_data_lua(None, false, &many, &[], &[], now);
         assert_eq!(lua.matches("{ at = ").count(), 4);
         assert!(lua.contains("at = 100,") && lua.contains("at = 103,") && !lua.contains("at = 104,"));
     }
 
     #[test]
     fn with_no_scan_impact_the_forever_bytes_are_unchanged() {
-        assert_eq!(render_forever_app_data_lua(Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), true, &[], &[], 9), "GoldCap_AppData = { foreverString = 'GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0', foreverUpload = true, writtenAt = 9 }\n");
+        assert_eq!(render_forever_app_data_lua(Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), true, &[], &[], &[], 9), "GoldCap_AppData = { foreverString = 'GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0', foreverUpload = true, writtenAt = 9 }\n");
     }
 
     #[test]
     fn retail_appdata_is_byte_for_byte_what_it_was() {
         // The two shapes retail has ever written — this plan must not move a byte of either.
-        assert_eq!(render_app_data_lua("GCS1;eu;x;1;I:1=2", None, &[], 7), "GoldCap_AppData = { importString = 'GCS1;eu;x;1;I:1=2', writtenAt = 7 }\n");
+        assert_eq!(render_app_data_lua("GCS1;eu;x;1;I:1=2", None, &[], &[], 7), "GoldCap_AppData = { importString = 'GCS1;eu;x;1;I:1=2', writtenAt = 7 }\n");
         assert_eq!(
-            render_app_data_lua("GCS1;eu;x;1;I:1=2", Some("GCM1;eu;1;I:1=2"), &[], 7),
+            render_app_data_lua("GCS1;eu;x;1;I:1=2", Some("GCM1;eu;1;I:1=2"), &[], &[], 7),
             "GoldCap_AppData = { importString = 'GCS1;eu;x;1;I:1=2', regionString = 'GCM1;eu;1;I:1=2', writtenAt = 7 }\n"
         );
         assert!(!TOC_CONTENTS.contains("16001"), "retail's toc is retail's");
         // Scan results are a Forever-only key: retail's renderer has no way to write one.
-        assert!(!render_app_data_lua("GCS1;eu;x;1;I:1=2", Some("GCM1;eu;1;I:1=2"), &[], 7).contains("foreverImpact"));
+        assert!(!render_app_data_lua("GCS1;eu;x;1;I:1=2", Some("GCM1;eu;1;I:1=2"), &[], &[], 7).contains("foreverImpact"));
     }
 
     const NOW: i64 = 1_796_700_000;
@@ -693,16 +733,16 @@ acquiredAt = 1796000000, source = 'sniper', at = 1796661574 } }";
         let stale = [lot("old", NOW - TRANSFER_MAX_AGE_SECS - 1)];
         for nothing in [&[][..], &stale[..]] {
             assert_eq!(
-                render_app_data_lua("GCS1;eu;x;1;I:1=2", None, nothing, NOW),
+                render_app_data_lua("GCS1;eu;x;1;I:1=2", None, nothing, &[], NOW),
                 format!("GoldCap_AppData = {{ importString = 'GCS1;eu;x;1;I:1=2', writtenAt = {NOW} }}\n")
             );
             assert_eq!(
-                render_app_data_lua("GCS1;eu;x;1;I:1=2", Some("GCM1;eu;1;I:1=2"), nothing, NOW),
+                render_app_data_lua("GCS1;eu;x;1;I:1=2", Some("GCM1;eu;1;I:1=2"), nothing, &[], NOW),
                 format!("GoldCap_AppData = {{ importString = 'GCS1;eu;x;1;I:1=2', regionString = 'GCM1;eu;1;I:1=2', writtenAt = {NOW} }}\n")
             );
-            assert_eq!(render_forever_app_data_lua(None, false, &[], nothing, NOW), format!("GoldCap_AppData = {{ writtenAt = {NOW} }}\n"));
+            assert_eq!(render_forever_app_data_lua(None, false, &[], nothing, &[], NOW), format!("GoldCap_AppData = {{ writtenAt = {NOW} }}\n"));
             assert_eq!(
-                render_forever_app_data_lua(Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), true, &[], nothing, NOW),
+                render_forever_app_data_lua(Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), true, &[], nothing, &[], NOW),
                 format!("GoldCap_AppData = {{ foreverString = 'GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0', foreverUpload = true, writtenAt = {NOW} }}\n")
             );
         }
@@ -712,18 +752,18 @@ acquiredAt = 1796000000, source = 'sniper', at = 1796661574 } }";
     fn one_lot_is_written_exactly_before_written_at_in_both_games() {
         let one = [lot("k1", 1796661574)];
         assert_eq!(
-            render_app_data_lua("GCS1;eu;x;1;I:1=2", Some("GCM1;eu;1;I:1=2"), &one, NOW),
+            render_app_data_lua("GCS1;eu;x;1;I:1=2", Some("GCM1;eu;1;I:1=2"), &one, &[], NOW),
             format!("GoldCap_AppData = {{ importString = 'GCS1;eu;x;1;I:1=2', regionString = 'GCM1;eu;1;I:1=2', {ONE_LOT}, writtenAt = {NOW} }}\n")
         );
         let scan = impact(1796661000, NOW - 60, 412, 38, false, "R", None);
         assert_eq!(
-            render_forever_app_data_lua(Some("GCF1;s"), true, &[scan], &one, NOW),
+            render_forever_app_data_lua(Some("GCF1;s"), true, &[scan], &one, &[], NOW),
             format!("GoldCap_AppData = {{ foreverString = 'GCF1;s', foreverUpload = true, foreverImpact = {{ {{ at = 1796661000, updated = 412, onlyYours = 38, realm = 'R' }} }}, {ONE_LOT}, writtenAt = {NOW} }}\n")
         );
         // Without a name the key is left out, and nothing else moves.
         let nameless = TransferLot { item_name: None, ..one[0].clone() };
         assert_eq!(
-            render_forever_app_data_lua(None, false, &[], &[nameless], NOW),
+            render_forever_app_data_lua(None, false, &[], &[nameless], &[], NOW),
             format!("GoldCap_AppData = {{ {}, writtenAt = {NOW} }}\n", ONE_LOT.replace("itemName = 'Goldclover Leaf', ", ""))
         );
     }
@@ -738,7 +778,7 @@ acquiredAt = 1796000000, source = 'sniper', at = 1796661574 } }";
             item_name: Some("It's \"quoted\"\r".into()),
             ..lot("unused", NOW - 60)
         };
-        let text = render_forever_app_data_lua(None, false, &[], std::slice::from_ref(&odd), NOW);
+        let text = render_forever_app_data_lua(None, false, &[], std::slice::from_ref(&odd), &[], NOW);
         let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::default()).unwrap();
         lua.load(&text).exec().unwrap();
         let data: mlua::Table = lua.globals().get("GoldCap_AppData").unwrap();
@@ -756,18 +796,18 @@ acquiredAt = 1796000000, source = 'sniper', at = 1796661574 } }";
         let edge = lot("edge", NOW - TRANSFER_MAX_AGE_SECS);
         let past = lot("past", NOW - TRANSFER_MAX_AGE_SECS - 1);
         let ahead = lot("ahead", NOW + 3600);
-        let text = render_app_data_lua("GCS1;a", None, &[past, ahead, edge], NOW);
+        let text = render_app_data_lua("GCS1;a", None, &[past, ahead, edge], &[], NOW);
         assert!(text.contains("key = 'edge'") && text.contains("key = 'ahead'"), "{text}");
         assert!(!text.contains("key = 'past'"), "{text}");
         // A time no clock could give does not wrap around into a fresh lot.
-        assert!(!render_app_data_lua("GCS1;a", None, &[lot("min", i64::MIN)], NOW).contains("transfers"));
+        assert!(!render_app_data_lua("GCS1;a", None, &[lot("min", i64::MIN)], &[], NOW).contains("transfers"));
     }
 
     #[test]
     fn past_the_cap_the_oldest_lots_go_and_the_rest_are_written_oldest_first() {
         // Given newest first: the order written is by mail time, then key.
         let many: Vec<TransferLot> = (0..MAX_TRANSFERS as i64 + 3).rev().map(|i| lot(&format!("k{i:04}"), NOW - 100_000 + i)).collect();
-        let text = render_app_data_lua("GCS1;a", None, &many, NOW);
+        let text = render_app_data_lua("GCS1;a", None, &many, &[], NOW);
         assert_eq!(text.matches("{ key = ").count(), MAX_TRANSFERS);
         for gone in ["k0000", "k0001", "k0002"] {
             assert!(!text.contains(&format!("'{gone}'")), "{gone}");
@@ -776,7 +816,7 @@ acquiredAt = 1796000000, source = 'sniper', at = 1796661574 } }";
         let last = text.find(&format!("key = 'k{:04}'", MAX_TRANSFERS + 2)).unwrap();
         assert!(first < last);
         // Two lots of one second go by key.
-        let tied = render_app_data_lua("GCS1;a", None, &[lot("b", NOW), lot("a", NOW)], NOW);
+        let tied = render_app_data_lua("GCS1;a", None, &[lot("b", NOW), lot("a", NOW)], &[], NOW);
         assert!(tied.find("key = 'a'").unwrap() < tied.find("key = 'b'").unwrap());
     }
 
@@ -787,5 +827,68 @@ acquiredAt = 1796000000, source = 'sniper', at = 1796661574 } }";
             "## Interface: 16001\n## Title: GoldCap AppData\n## Notes: Auto-synced market data for GoldCap. File is rewritten by the GoldCap companion app.\n## LoadOnDemand: 0\nAppData.lua\nRuns.lua\n"
         );
         assert!(TOC_CONTENTS.ends_with("AppData.lua\nLedgerSummary.lua\nRuns.lua\n"));
+    }
+
+    // ---- openLots: the account's open purchase lots on goldcap.gg ----
+
+    const ONE_OPEN_LOT: &str = "openLots = { { k = { 'mail\u{1}eu\u{1}Zul\\'jin-Tarren Mill\u{1}42', 'buyrun\u{1}x' }, \
+c = 'Zul\\'jin-Tarren Mill', r = 'eu', i = 210796, o = 20, t = 123456, at = 1765200000, s = 'goldcap_sniper' } }";
+
+    #[test]
+    fn with_no_open_lots_both_games_write_what_1_30_0_wrote() {
+        // 1.30.0's bytes, with and without a mailed lot: no open lot adds nothing, not an empty table.
+        let one = [lot("k1", 1796661574)];
+        assert_eq!(
+            render_app_data_lua("GCS1;eu;x;1;I:1=2", Some("GCM1;eu;1;I:1=2"), &one, &[], NOW),
+            format!("GoldCap_AppData = {{ importString = 'GCS1;eu;x;1;I:1=2', regionString = 'GCM1;eu;1;I:1=2', {ONE_LOT}, writtenAt = {NOW} }}\n")
+        );
+        assert_eq!(render_app_data_lua("GCS1;eu;x;1;I:1=2", None, &[], &[], 7), "GoldCap_AppData = { importString = 'GCS1;eu;x;1;I:1=2', writtenAt = 7 }\n");
+        assert_eq!(
+            render_forever_app_data_lua(Some("GCF1;s"), true, &[], &one, &[], NOW),
+            format!("GoldCap_AppData = {{ foreverString = 'GCF1;s', foreverUpload = true, {ONE_LOT}, writtenAt = {NOW} }}\n")
+        );
+        assert_eq!(render_forever_app_data_lua(None, false, &[], &[], &[], 5), "GoldCap_AppData = { writtenAt = 5 }\n");
+    }
+
+    #[test]
+    fn open_lots_are_written_after_transfers_and_before_written_at_in_both_games() {
+        let open = [crate::open_lots::tests::one_lot()];
+        let one = [lot("k1", 1796661574)];
+        assert_eq!(
+            render_app_data_lua("GCS1;eu;x;1;I:1=2", None, &one, &open, NOW),
+            format!("GoldCap_AppData = {{ importString = 'GCS1;eu;x;1;I:1=2', {ONE_LOT}, {ONE_OPEN_LOT}, writtenAt = {NOW} }}\n")
+        );
+        assert_eq!(
+            render_forever_app_data_lua(None, true, &[], &[], &open, NOW),
+            format!("GoldCap_AppData = {{ foreverUpload = true, {ONE_OPEN_LOT}, writtenAt = {NOW} }}\n")
+        );
+        let two = [open[0].clone(), crate::open_lots::OpenLot { keys: vec!["a".into()], item_id: 5, bought_at: 1765300000, ..open[0].clone() }];
+        let text = render_app_data_lua("GCS1;a", None, &[], &two, NOW);
+        assert_eq!(text.matches("{ k = ").count(), 2);
+        assert!(text.find("i = 210796").unwrap() < text.find("i = 5,").unwrap(), "in the order kept: {text}");
+    }
+
+    #[test]
+    fn an_open_lot_reads_back_in_lua_byte_for_byte_from_the_sites_json() {
+        // From the wire: a JSON \u0001 in a key and a quote in a name, through serde, the renderer and Lua.
+        let body = crate::open_lots::tests::body("forever", &[crate::open_lots::tests::ONE_LOT_JSON]);
+        let lots = crate::open_lots::parse(&body, crate::open_lots::Game::Forever).unwrap();
+        let text = render_forever_app_data_lua(None, false, &[], &[], &lots, NOW);
+        let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::default()).unwrap();
+        lua.load(&text).exec().unwrap();
+        let data: mlua::Table = lua.globals().get("GoldCap_AppData").unwrap();
+        let open: mlua::Table = data.get::<mlua::Table>("openLots").unwrap().get(1).unwrap();
+        let keys: mlua::Table = open.get("k").unwrap();
+        let first: mlua::String = keys.get(1).unwrap();
+        assert_eq!(first.as_bytes().to_vec(), b"mail\x01eu\x01Zul'jin-Tarren Mill\x0142".to_vec());
+        assert_eq!(keys.get::<String>(2).unwrap(), "buyrun\u{1}x");
+        assert_eq!(keys.raw_len(), 2);
+        assert_eq!(open.get::<String>("c").unwrap(), "Zul'jin-Tarren Mill");
+        assert_eq!(open.get::<String>("r").unwrap(), "eu");
+        assert_eq!(open.get::<String>("s").unwrap(), "goldcap_sniper");
+        for (k, v) in [("i", 210796), ("o", 20), ("t", 123456), ("at", 1765200000)] {
+            assert_eq!(open.get::<i64>(k).unwrap(), v, "{k}");
+        }
+        assert_eq!(data.get::<i64>("writtenAt").unwrap(), NOW);
     }
 }
