@@ -1460,11 +1460,10 @@ pub async fn sync_forever_at_root(
         }
         // The account's open purchase lots, after this install's uploads so a sale sent this tick
         // is counted: from the Forever route only, with the same token.
+        // A 401 here forgets the lots and nothing else, as the gear list's does: only an upload's
+        // refusal unpairs, so a site without this route (a rollback) never stops the uploads.
         if !token.is_empty() && !state.installs.get(&key).is_some_and(|e| e.unauthorized) {
-            let lots = crate::open_lots::refresh(client, base, crate::open_lots::Game::Forever, &key, &token, logger).await;
-            if lots.unauthorized {
-                refuse(state.installs.entry(key.clone()).or_default(), &print);
-            }
+            crate::open_lots::refresh(client, base, crate::open_lots::Game::Forever, &key, &token, logger).await;
         }
         let entry = state.installs.entry(key.clone()).or_default();
         entry.crowd_items = crowd.as_ref().map(|(_, s)| s.items);
@@ -2988,11 +2987,12 @@ pub(crate) mod tests {
         let lua = m.app_data();
         assert!(lua.contains("i = 210796,") && !lua.contains("i = 777,"), "{lua}");
 
-        // A 401 refuses the pairing as an upload's does, and the lots go.
+        // A 401 forgets the lots and nothing else: only an upload's refusal unpairs, so a site
+        // rolled back to a build without this route never stops the uploads.
         let (state, _) = m.tick(vec![(FOREVER_LOTS, answer("401 Unauthorized", r#"{"error":"unauthorized"}"#))]).await;
-        assert!(state.installs[&m.install_key()].unauthorized);
+        assert!(!state.installs[&m.install_key()].unauthorized, "the open lots alone never unpair");
         let lua = m.app_data();
-        assert!(!lua.contains("openLots") && !lua.contains("foreverUpload"), "{lua}");
+        assert!(!lua.contains("openLots") && lua.contains("foreverUpload"), "{lua}");
     }
 
     #[tokio::test]
