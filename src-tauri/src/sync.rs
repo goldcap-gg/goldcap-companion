@@ -756,6 +756,10 @@ pub async fn sync_once(
     // the other passengers.
     if !config.companion_token.trim().is_empty() {
         let fetched = crate::runs::fetch_runs(client, &config.companion_token).await;
+        // The answer names the account's plan: the window's PRO badge reads it from here.
+        if let Ok(runs) = &fetched {
+            crate::account::note(crate::account::plan_store(), &config.companion_token, &runs.plan);
+        }
         let failed = fetched.as_ref().err().cloned();
         match crate::runs::apply_fetch_result(
             &luafile::addon_dir(Path::new(&config.wow_retail_path)),

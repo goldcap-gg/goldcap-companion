@@ -23,6 +23,7 @@ import {
   regionHintLine,
   connectLead,
   accountState,
+  hasPro,
   addonCard,
   addonInstalledSince,
   foreverRootPatch,
@@ -449,6 +450,24 @@ test("accountState: a refused pairing never reads as paired", () => {
   assert.match(accountState(false, false).text, /^Not paired\./);
 });
 
+test("hasPro: only a paired, unrefused account the site named Pro", () => {
+  const paired = { paired: true, pairingRefused: false };
+  assert.equal(hasPro({ ...paired, accountPlan: "pro" }), true);
+  assert.equal(hasPro({ ...paired, accountPlan: "free" }), false);
+  assert.equal(hasPro({ ...paired, accountPlan: null }), false, "no answer yet is not Pro");
+  assert.equal(hasPro(paired), false, "a Companion from before the field sends none");
+  assert.equal(hasPro({ ...paired, accountPlan: "pro", pairingRefused: true }), false, "a refused pairing shows no plan");
+  assert.equal(hasPro({ paired: false, pairingRefused: false, accountPlan: "pro" }), false);
+  assert.equal(hasPro(null), false);
+});
+
+test("accountState: a Pro account says so, only while the pairing works", () => {
+  assert.equal(accountState(true, false, true).text, "Paired with your Pro account. Your ledger uploads on every sync.");
+  assert.equal(accountState(true, false, false).text, "Paired. Your ledger uploads on every sync.");
+  assert.equal(accountState(true, true, true).tone, "broken");
+  assert.match(accountState(false, false, true).text, /^Not paired\./);
+});
+
 test("no line the window shows ends in an ellipsis or carries a dash it should not", () => {
   const lines = [
     heroSub(snap({ siteUnreachable: true, nextTickAt: NOW + 60 }), NOW),
@@ -457,6 +476,7 @@ test("no line the window shows ends in an ellipsis or carries a dash it should n
     foreverPairLine(fg({}), false),
     accountState(false, false).text,
     accountState(true, true).text,
+    accountState(true, false, true).text,
     connectLead({ foreverEnabled: true }),
     ...retailRows(snap({ retailEnabled: true, marketItems: 9439 }), NOW).map((r) => r.value),
   ];

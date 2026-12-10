@@ -4,6 +4,10 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.32.0 (unreleased)
+
+- Paired with a goldcap.gg account that has Pro, the Companion now shows a PRO badge next to its name, and Settings says it is paired with your Pro account.
+
 ## 1.31.0 (2026-12-09)
 
 - With the Companion on two computers, the GoldCap addon now knows what items bought on the other computer cost, once it has the matching addon release.

@@ -92,6 +92,13 @@
   margin-left: auto;
 }
 
+/* The paired account's PRO, beside the name: the gear badge, a size up to sit with the title. */
+.brand-badge {
+  font-size: 11.5px;
+  line-height: 16px;
+  padding: 1px 6px;
+}
+
 .brand-mark {
   flex: none;
   filter: drop-shadow(0 0 8px rgba(245, 197, 66, 0.45));
