@@ -3086,7 +3086,7 @@ maxCapitalShare = 0.05, maxQuantity = 200, postDuration = 3, stopListShown = {{ 
         assert!(m.app_data().contains("stopList") && m.app_data().contains("suggestedSettings"));
         assert!(!seen.iter().any(|l| l.starts_with(SETTINGS_SENT)));
         let refused = || answer("403 Forbidden", r#"{"error":"not_entitled"}"#);
-        crate::forever_settings::forget_all();
+        m.rewrite(&sniper_fold().replace("maxQuantity = 200", "maxQuantity = 300"));
         let (state, seen) = m.tick(vec![(STOP_LIST, refused()), (PROFILE, refused())]).await;
         assert!(!seen.iter().any(|l| l.starts_with(SETTINGS_SENT)), "after a 403 nothing is sent: {seen:?}");
         assert!(!state.installs[&m.install_key()].unauthorized, "the lists alone never unpair");

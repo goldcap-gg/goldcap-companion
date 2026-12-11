@@ -318,7 +318,8 @@ fn render_impacts(impacts: &[crate::forever::ScanImpact], written_at: i64) -> Op
 /// "shared on your next /reload" only then); `foreverImpact` — what the player's own scans
 /// changed (`render_impacts`), only while any is fresh; `transfers` (`render_transfers`) from
 /// this install's own Forever saves, only while a lot is left to carry; `openLots`
-/// (`render_open_lots`) from the Forever route only, while there is one. No retail key is ever
+/// (`render_open_lots`) from the Forever route only, while there is one; `stopList` and
+/// `suggestedSettings` (`forever_advice::render`) while the account has them. No retail key is ever
 /// written here.
 pub fn render_forever_app_data_lua(
     forever_string: Option<&str>,
