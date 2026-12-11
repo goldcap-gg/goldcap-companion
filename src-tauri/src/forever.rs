@@ -3074,7 +3074,7 @@ maxCapitalShare = 0.05, maxQuantity = 200, postDuration = 3, stopListShown = {{ 
         };
         let (_, seen) = m.tick(routes()).await;
         let lua = m.app_data();
-        assert!(lua.contains("stopList = { v = 1, at = 1796000000, markets = { ['Mirage|Alliance'] = "), "{lua}");
+        assert!(lua.contains("stopList = { v = 1, at = 1796000000, markets = { ['6938|Alliance'] = "), "{lua}");
         assert!(lua.contains("suggestedSettings = { v = 1, at = 1796000100, "), "{lua}");
         assert!(lua.find("suggestedSettings").unwrap() < lua.find("writtenAt").unwrap());
         assert_eq!(seen.iter().filter(|l| l.starts_with(SETTINGS_SENT)).count(), 1, "{seen:?}");

@@ -58,7 +58,7 @@ pub struct Profile {
     pub why: Vec<(&'static str, &'static str)>,
 }
 
-/// One answer: its time and what it holds per market (`Realm|Faction`).
+/// One answer: its time and what it holds per market (`<server id>|<faction>`, as `6938|Horde`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Advice<T> {
     pub at: i64,
@@ -287,8 +287,8 @@ fn render_one<T>(name: &str, advice: Option<&Advice<T>>, market: impl Fn(&T) -> 
     Some(format!("{name} = {{ v = 1, at = {}, markets = {} }}", a.at, table(markets)))
 }
 
-/// `stopList = { v = 1, at = …, markets = { ['Realm|Horde'] = { { i = …, r = '…', g = …, n = …, t = … } } } }`
-/// and `suggestedSettings = { v = 1, at = …, markets = { ['Realm|Horde'] = { settings = { … }, why = { … } } } }`,
+/// `stopList = { v = 1, at = …, markets = { ['6938|Horde'] = { { i = …, r = '…', g = …, n = …, t = … } } } }`
+/// and `suggestedSettings = { v = 1, at = …, markets = { ['6938|Horde'] = { settings = { … }, why = { … } } } }`,
 /// each only while it holds a market.
 pub fn render(kept: &Kept) -> Vec<String> {
     let stop = render_one("stopList", kept.stop_list.as_ref(), |items| {
@@ -313,13 +313,13 @@ pub(crate) mod tests {
     use crate::forever::tests::{answer, serve_forever};
 
     pub(crate) const STOP_LIST: &str = r#"{"v":1,"generatedAt":1796000000,"markets":{
-        "Zul'jin|Horde":[{"i":2589,"r":"losing","g":4500,"n":3,"t":1795990000}],
-        "Mirage|Alliance":[{"i":9765,"r":"stuck","g":120,"n":1,"t":1795980000},{"i":4461,"r":"losing","g":0,"n":2,"t":1795970000}]}}"#;
+        "6938|Horde":[{"i":2589,"r":"losing","g":4500,"n":3,"t":1795990000}],
+        "6938|Alliance":[{"i":9765,"r":"stuck","g":120,"n":1,"t":1795980000},{"i":4461,"r":"losing","g":0,"n":2,"t":1795970000}]}}"#;
 
     pub(crate) const PROFILE: &str = r#"{"v":1,"generatedAt":1796000100,"markets":{
-        "Zul'jin|Horde":{"settings":{"foreverMinimumProfitCopper":5000,"foreverCommodityMinimumProfitCopper":2000,"maxCapitalShare":0.05,"maxQuantity":200,"postDuration":3},
+        "6938|Horde":{"settings":{"foreverMinimumProfitCopper":5000,"foreverCommodityMinimumProfitCopper":2000,"maxCapitalShare":0.05,"maxQuantity":200,"postDuration":3},
                          "why":{"foreverMinimumProfitCopper":"raise_floor_losses","postDuration":"duration_24h"}},
-        "Mirage|Alliance":{"settings":{"maxQuantity":40},"why":{}}}}"#;
+        "6938|Alliance":{"settings":{"maxQuantity":40},"why":{}}}}"#;
 
     fn logger(label: &str) -> crate::logging::Logger {
         let dir = std::env::temp_dir().join(format!("goldcap-advice-{label}-{}", std::process::id()));
@@ -340,14 +340,14 @@ pub(crate) mod tests {
         assert_eq!(stop.at, 1796000000);
         assert_eq!(stop.markets.len(), 2);
         assert_eq!(
-            stop.markets["Zul'jin|Horde"],
+            stop.markets["6938|Horde"],
             vec![StopItem { item_id: 2589, reason: "losing", copper: 4500, lots: 3, listed_at: 1795990000 }]
         );
         let suggested = parse_suggested(PROFILE).unwrap();
-        let p = &suggested.markets["Zul'jin|Horde"];
+        let p = &suggested.markets["6938|Horde"];
         assert_eq!(p.settings.len(), 5);
         assert_eq!(p.why, vec![("foreverMinimumProfitCopper", "raise_floor_losses"), ("postDuration", "duration_24h")]);
-        assert_eq!(suggested.markets["Mirage|Alliance"].settings, vec![("maxQuantity", Number::from(40))]);
+        assert_eq!(suggested.markets["6938|Alliance"].settings, vec![("maxQuantity", Number::from(40))]);
     }
 
     #[test]
@@ -361,15 +361,15 @@ pub(crate) mod tests {
             r#""x""#,
         ];
         for b in bad_items {
-            let body = format!(r#"{{"v":1,"generatedAt":5,"markets":{{"R|Horde":[{b},{{"i":7,"r":"stuck","g":1,"n":1,"t":1}}]}}}}"#);
-            assert_eq!(parse_stop_list(&body).unwrap().markets["R|Horde"].len(), 1, "{b}");
+            let body = format!(r#"{{"v":1,"generatedAt":5,"markets":{{"6938|Horde":[{b},{{"i":7,"r":"stuck","g":1,"n":1,"t":1}}]}}}}"#);
+            assert_eq!(parse_stop_list(&body).unwrap().markets["6938|Horde"].len(), 1, "{b}");
         }
-        let keys = r#"{"v":1,"generatedAt":5,"markets":{"R|Neutral":[{"i":7,"r":"stuck","g":1,"n":1,"t":1}],"R":[],"|Horde":[],"R|Horde":[]}}"#;
+        let keys = r#"{"v":1,"generatedAt":5,"markets":{"6938|Neutral":[{"i":7,"r":"stuck","g":1,"n":1,"t":1}],"6938":[],"|Horde":[],"6938|Horde":[]}}"#;
         assert!(parse_stop_list(keys).unwrap().markets.is_empty(), "bad keys and empty markets go");
 
-        let settings = r#"{"v":1,"generatedAt":5,"markets":{"R|Horde":{"settings":{"maxCapitalShare":0.5,"maxQuantity":0,"postDuration":1,
+        let settings = r#"{"v":1,"generatedAt":5,"markets":{"6938|Horde":{"settings":{"maxCapitalShare":0.5,"maxQuantity":0,"postDuration":1,
             "foreverMinimumProfitCopper":-5,"foreverCommodityMinimumProfitCopper":"9","other":1,"maxQuantity2":3},"why":{"maxQuantity":"nope","other":"wallet_band","postDuration":"duration_8h"}}}}"#;
-        let p = &parse_suggested(settings).unwrap().markets["R|Horde"];
+        let p = &parse_suggested(settings).unwrap().markets["6938|Horde"];
         assert_eq!((p.settings.len(), p.why.clone()), (0, vec![("postDuration", "duration_8h")]));
 
         for whole in ["<html>", r#"{"v":2,"generatedAt":5,"markets":{}}"#, r#"{"v":1,"markets":{}}"#, r#"{"v":1,"generatedAt":5}"#] {
@@ -383,21 +383,21 @@ pub(crate) mod tests {
         let fields = render(&kept);
         assert_eq!(
             fields[0],
-            "stopList = { v = 1, at = 1796000000, markets = { ['Mirage|Alliance'] = { { i = 9765, r = 'stuck', g = 120, n = 1, t = 1795980000 }, \
-{ i = 4461, r = 'losing', g = 0, n = 2, t = 1795970000 } }, ['Zul\\'jin|Horde'] = { { i = 2589, r = 'losing', g = 4500, n = 3, t = 1795990000 } } } }"
+            "stopList = { v = 1, at = 1796000000, markets = { ['6938|Alliance'] = { { i = 9765, r = 'stuck', g = 120, n = 1, t = 1795980000 }, \
+{ i = 4461, r = 'losing', g = 0, n = 2, t = 1795970000 } }, ['6938|Horde'] = { { i = 2589, r = 'losing', g = 4500, n = 3, t = 1795990000 } } } }"
         );
         assert_eq!(
             fields[1],
-            "suggestedSettings = { v = 1, at = 1796000100, markets = { ['Mirage|Alliance'] = { settings = { maxQuantity = 40 }, why = {} }, \
-['Zul\\'jin|Horde'] = { settings = { foreverMinimumProfitCopper = 5000, foreverCommodityMinimumProfitCopper = 2000, maxCapitalShare = 0.05, \
+            "suggestedSettings = { v = 1, at = 1796000100, markets = { ['6938|Alliance'] = { settings = { maxQuantity = 40 }, why = {} }, \
+['6938|Horde'] = { settings = { foreverMinimumProfitCopper = 5000, foreverCommodityMinimumProfitCopper = 2000, maxCapitalShare = 0.05, \
 maxQuantity = 200, postDuration = 3 }, why = { foreverMinimumProfitCopper = 'raise_floor_losses', postDuration = 'duration_24h' } } } }"
         );
         let lua = mlua::Lua::new();
         lua.load(format!("T = {{ {} }}", fields.join(", "))).exec().unwrap();
         let t: mlua::Table = lua.globals().get("T").unwrap();
-        let share: f64 = lua.load("return T.suggestedSettings.markets[\"Zul'jin|Horde\"].settings.maxCapitalShare").eval().unwrap();
+        let share: f64 = lua.load("return T.suggestedSettings.markets[\"6938|Horde\"].settings.maxCapitalShare").eval().unwrap();
         assert_eq!(share, 0.05);
-        let r: String = lua.load("return T.stopList.markets['Mirage|Alliance'][2].r").eval().unwrap();
+        let r: String = lua.load("return T.stopList.markets['6938|Alliance'][2].r").eval().unwrap();
         assert_eq!(r, "losing");
         assert!(t.contains_key("stopList").unwrap());
 

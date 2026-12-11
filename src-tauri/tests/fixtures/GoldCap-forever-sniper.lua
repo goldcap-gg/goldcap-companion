@@ -1,4 +1,5 @@
--- Test fixture: a WoW: Forever save's passport and sniper settings, as the game writes them.
+-- Test fixture: a WoW: Forever save's passport and sniper settings, as the game writes them: no minimum
+-- profit is kept until the player changes it.
 GoldCapDB = {
 ["client"] = {
 ["regionId"] = 3,
@@ -8,8 +9,6 @@ GoldCapDB = {
 ["settings"] = {
 ["sniper"] = {
 ["enabled"] = true,
-["foreverMinimumProfitCopper"] = 5000,
-["foreverCommodityMinimumProfitCopper"] = 1500,
 ["maxCapitalShare"] = 0.05,
 ["maxQuantity"] = 200,
 ["postDuration"] = 3,

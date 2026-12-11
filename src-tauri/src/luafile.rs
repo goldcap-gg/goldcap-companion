@@ -906,7 +906,7 @@ c = 'Zul\\'jin-Tarren Mill', r = 'eu', i = 210796, o = 20, t = 123456, at = 1765
         assert_eq!(text, format!("GoldCap_AppData = {{ foreverUpload = true, {ONE_OPEN_LOT}, {stop}, {suggested}, writtenAt = {NOW} }}\n"));
         let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::default()).unwrap();
         lua.load(&text).exec().unwrap();
-        let n: i64 = lua.load("return #GoldCap_AppData.stopList.markets['Mirage|Alliance']").eval().unwrap();
+        let n: i64 = lua.load("return #GoldCap_AppData.stopList.markets['6938|Alliance']").eval().unwrap();
         assert_eq!(n, 2);
 
         let before = render_forever_app_data_lua(Some("GCF1;s"), true, &[], &[], &open, &Kept::default(), NOW);

@@ -37,7 +37,21 @@ fn positive(v: &Value) -> Option<i64> {
     }
 }
 
-/// What a save holds, or None: no sniper settings, or one of the five missing or out of range.
+/// The addon keeps no minimum profit the player never changed: it uses its built-in 20 copper.
+const DEFAULT_MIN_PROFIT_COPPER: i64 = 20;
+
+/// A setting as the addon may hold it: the site never suggests 2-hour posts (1), but the addon allows them.
+fn held(key: &str, v: Value) -> Option<Number> {
+    let v = match v {
+        Value::Nil if key.ends_with("MinimumProfitCopper") => Value::Integer(DEFAULT_MIN_PROFIT_COPPER),
+        v => v,
+    };
+    let v = json_of(&v);
+    setting(key, &v).or_else(|| (key == "postDuration" && v.as_f64() == Some(1.0)).then(|| Number::from(1)))
+}
+
+/// What a save holds, or None: no sniper settings, or one of the five missing or out of range
+/// (an unset minimum profit is the addon's default).
 pub fn read(source: &str) -> Option<Current> {
     let lua = Lua::new_with(StdLib::NONE, LuaOptions::default()).ok()?;
     lua.load(source).exec().ok()?;
@@ -45,7 +59,7 @@ pub fn read(source: &str) -> Option<Current> {
     let sniper: Table = db.get::<Table>("settings").ok()?.get("sniper").ok()?;
     let settings = SETTINGS
         .into_iter()
-        .map(|k| Some((k, setting(k, &json_of(&sniper.get::<Value>(k).ok()?))?)))
+        .map(|k| Some((k, held(k, sniper.get(k).ok()?)?)))
         .collect::<Option<Vec<_>>>()?;
     let mut shown = BTreeMap::new();
     if let Ok(t) = sniper.get::<Table>("stopListShown") {
@@ -161,25 +175,37 @@ pub(crate) mod tests {
         assert_eq!(
             c.settings,
             vec![
-                ("foreverMinimumProfitCopper", Number::from(5000)),
-                ("foreverCommodityMinimumProfitCopper", Number::from(1500)),
+                ("foreverMinimumProfitCopper", Number::from(20)),
+                ("foreverCommodityMinimumProfitCopper", Number::from(20)),
                 ("maxCapitalShare", Number::from_f64(0.05).unwrap()),
                 ("maxQuantity", Number::from(200)),
                 ("postDuration", Number::from(3)),
-            ]
+            ],
+            "an unset minimum profit is the addon's 20 copper"
         );
         assert_eq!(c.shown, BTreeMap::from([(2589, 1795990000), (9765, 1795980000)]), "a bad entry is dropped alone");
         assert_eq!(
             body("eu", &c),
-            r#"{"region":"eu","settings":{"foreverCommodityMinimumProfitCopper":1500,"foreverMinimumProfitCopper":5000,"maxCapitalShare":0.05,"maxQuantity":200,"postDuration":3},"stopListShown":{"2589":1795990000,"9765":1795980000},"v":1}"#
+            r#"{"region":"eu","settings":{"foreverCommodityMinimumProfitCopper":20,"foreverMinimumProfitCopper":20,"maxCapitalShare":0.05,"maxQuantity":200,"postDuration":3},"stopListShown":{"2589":1795990000,"9765":1795980000},"v":1}"#
         );
+    }
+
+    #[test]
+    fn a_changed_minimum_profit_and_2_hour_posts_are_read_as_held() {
+        let f = fixture().replace("[\"maxCapitalShare\"]", "[\"foreverMinimumProfitCopper\"] = 5000,\n[\"foreverCommodityMinimumProfitCopper\"] = 1500,\n[\"maxCapitalShare\"]");
+        let c = read(&f.replace("[\"postDuration\"] = 3,", "[\"postDuration\"] = 1,")).unwrap();
+        assert_eq!(c.settings[..2], [("foreverMinimumProfitCopper", Number::from(5000)), ("foreverCommodityMinimumProfitCopper", Number::from(1500))]);
+        assert_eq!(c.settings[4], ("postDuration", Number::from(1)));
+        assert!(body("eu", &c).contains(r#""postDuration":1"#));
     }
 
     #[test]
     fn without_all_five_settings_nothing_is_read() {
         let f = fixture();
         assert!(read(&f.replace("[\"maxQuantity\"] = 200,", "")).is_none());
-        assert!(read(&f.replace("[\"postDuration\"] = 3,", "[\"postDuration\"] = 1,")).is_none());
+        assert!(read(&f.replace("[\"postDuration\"] = 3,", "[\"postDuration\"] = 4,")).is_none());
+        assert!(read(&f.replace("[\"maxCapitalShare\"]", "[\"foreverMinimumProfitCopper\"] = -1,\n[\"maxCapitalShare\"]")).is_none());
+        assert!(read(include_str!("../tests/fixtures/GoldCap-forever.lua")).is_none(), "no sniper settings");
         assert!(read("GoldCapDB = { settings = {} }").is_none());
         assert!(read("not lua").is_none());
         let none_shown = read(&f.replace("stopListShown", "other")).unwrap();
