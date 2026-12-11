@@ -6,7 +6,7 @@ data.
 
 ## 1.33.0 (unreleased)
 
-- WoW: Forever: the Companion brings your stop list and suggested settings from goldcap.gg into the addon, if your account has them.
+- WoW: Forever: the Companion brings your stop list (with market traps: prices at which lots keep coming back unsold), suggested settings and market notes (how many GoldCap players list an item, how fast it sells at which price) from goldcap.gg into the addon, if your account has them.
 
 ## 1.32.0 (2026-12-10)
 

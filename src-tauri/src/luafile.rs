@@ -318,8 +318,8 @@ fn render_impacts(impacts: &[crate::forever::ScanImpact], written_at: i64) -> Op
 /// "shared on your next /reload" only then); `foreverImpact` — what the player's own scans
 /// changed (`render_impacts`), only while any is fresh; `transfers` (`render_transfers`) from
 /// this install's own Forever saves, only while a lot is left to carry; `openLots`
-/// (`render_open_lots`) from the Forever route only, while there is one; `stopList` and
-/// `suggestedSettings` (`forever_advice::render`) while the account has them. No retail key is ever
+/// (`render_open_lots`) from the Forever route only, while there is one; `stopList`,
+/// `suggestedSettings` and `marketNotes` (`forever_advice::render`) while the account has them. No retail key is ever
 /// written here.
 pub fn render_forever_app_data_lua(
     forever_string: Option<&str>,
@@ -897,10 +897,30 @@ c = 'Zul\\'jin-Tarren Mill', r = 'eu', i = 210796, o = 20, t = 123456, at = 1765
     }
 
     #[test]
+    fn market_notes_come_last_of_the_advice_and_without_them_nothing_else_changes() {
+        use crate::forever_advice::{parse_stop_answer, parse_stop_list, tests, Kept};
+        let (stop_list, market_notes) = parse_stop_answer(tests::TRAPS_AND_NOTES).unwrap();
+        let with = render_forever_app_data_lua(None, true, &[], &[], &[], &Kept { stop_list: Some(stop_list.clone()), market_notes, ..Kept::default() }, NOW);
+        let without = render_forever_app_data_lua(None, true, &[], &[], &[], &Kept { stop_list: Some(stop_list), ..Kept::default() }, NOW);
+        let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::default()).unwrap();
+        lua.load(&with).exec().unwrap();
+        let crowd: i64 = lua.load("return GoldCap_AppData.marketNotes.markets['6938|Horde'][2589].crowd").eval().unwrap();
+        assert_eq!(crowd, 6);
+        let (notes_at, end) = (with.find(", marketNotes = ").unwrap(), with.find(", writtenAt").unwrap());
+        assert_eq!(format!("{}{}", &with[..notes_at], &with[end..]), without);
+
+        // A stop list answer without marketNotes writes what it wrote before.
+        let plain = Kept { stop_list: Some(parse_stop_list(tests::STOP_LIST).unwrap()), ..Kept::default() };
+        let (list, notes) = parse_stop_answer(tests::STOP_LIST).unwrap();
+        assert_eq!(render_forever_app_data_lua(None, true, &[], &[], &[], &Kept { stop_list: Some(list), market_notes: notes, ..Kept::default() }, NOW),
+            render_forever_app_data_lua(None, true, &[], &[], &[], &plain, NOW));
+    }
+
+    #[test]
     fn the_stop_list_and_suggested_settings_follow_open_lots_and_empty_ones_change_no_byte() {
         use crate::forever_advice::{parse_stop_list, parse_suggested, tests, Advice, Kept};
         let open = [crate::open_lots::tests::one_lot()];
-        let advice = Kept { stop_list: Some(parse_stop_list(tests::STOP_LIST).unwrap()), suggested: Some(parse_suggested(tests::PROFILE).unwrap()) };
+        let advice = Kept { stop_list: Some(parse_stop_list(tests::STOP_LIST).unwrap()), suggested: Some(parse_suggested(tests::PROFILE).unwrap()), ..Kept::default() };
         let text = render_forever_app_data_lua(None, true, &[], &[], &open, &advice, NOW);
         let [stop, suggested] = crate::forever_advice::render(&advice).try_into().unwrap();
         assert_eq!(text, format!("GoldCap_AppData = {{ foreverUpload = true, {ONE_OPEN_LOT}, {stop}, {suggested}, writtenAt = {NOW} }}\n"));
@@ -910,8 +930,12 @@ c = 'Zul\\'jin-Tarren Mill', r = 'eu', i = 210796, o = 20, t = 123456, at = 1765
         assert_eq!(n, 2);
 
         let before = render_forever_app_data_lua(Some("GCF1;s"), true, &[], &[], &open, &Kept::default(), NOW);
-        let empty = Kept { stop_list: Some(Advice { at: 1, markets: Default::default() }), suggested: Some(Advice { at: 1, markets: Default::default() }) };
+        let empty = Kept {
+            stop_list: Some(Advice { at: 1, markets: Default::default() }),
+            suggested: Some(Advice { at: 1, markets: Default::default() }),
+            market_notes: Some(Advice { at: 1, markets: Default::default() }),
+        };
         assert_eq!(render_forever_app_data_lua(Some("GCF1;s"), true, &[], &[], &open, &empty, NOW), before);
-        assert!(!before.contains("stopList") && !before.contains("suggestedSettings"));
+        assert!(!before.contains("stopList") && !before.contains("suggestedSettings") && !before.contains("marketNotes"));
     }
 }

@@ -3097,12 +3097,14 @@ maxCapitalShare = 0.05, maxQuantity = 200, postDuration = 3, stopListShown = {{ 
     #[tokio::test]
     async fn without_pro_plus_app_data_is_byte_for_byte_what_it_was() {
         let empty = r#"{"v":1,"generatedAt":1796000000,"markets":{}}"#;
+        let broken_notes = r#"{"v":1,"generatedAt":1796000000,"markets":{},"marketNotes":{"v":1,"at":1796000000,"markets":{"6938|Horde":{"2589":{"crowd":2},"14047":{"pace":[]}}}}}"#;
         let refused = answer("403 Forbidden", r#"{"error":"not_entitled"}"#);
         let mut files = Vec::new();
         for (label, lists) in [
             ("none", vec![]),
             ("refused", vec![(STOP_LIST, refused.clone()), (PROFILE, refused)]),
             ("empty", vec![(STOP_LIST, answer("200 OK", empty)), (PROFILE, answer("200 OK", empty))]),
+            ("broken-notes", vec![(STOP_LIST, answer("200 OK", broken_notes)), (PROFILE, answer("200 OK", empty))]),
         ] {
             let m = Market::new(&format!("pro-plus-{label}"), &horde_fold(1_790_464_249, "Horde"), "tok");
             let mut routes = vec![(SCAN, scan_accepted()), (CROWD, crowd_found("us-x-horde"))];
@@ -3114,6 +3116,7 @@ maxCapitalShare = 0.05, maxQuantity = 200, postDuration = 3, stopListShown = {{ 
         assert!(files[0].contains("foreverString"));
         assert_eq!(files[1], files[0]);
         assert_eq!(files[2], files[0]);
+        assert_eq!(files[3], files[0]);
     }
     fn gear_found(body: &str) -> String {
         gear_answer(body, "W/\"gcg-us-x-horde-1\"")

@@ -1,6 +1,7 @@
 //! What goldcap.gg advises a WoW: Forever account, for the addon: the items to stop listing
-//! (`stopList`) and the sniper settings suggested per market (`suggestedSettings`), in each Forever
-//! install's `AppData.lua` (`render`). Only some accounts have them: for the rest the site answers
+//! (`stopList`, market traps among them), the sniper settings suggested per market
+//! (`suggestedSettings`) and what other GoldCap players see per item (`marketNotes`, sent with the
+//! stop list), in each Forever install's `AppData.lua` (`render`). Only some accounts have them: for the rest the site answers
 //! 403 and no key is written, so their file stays as it was.
 //!
 //! Asked on every sync tick while paired, with the install's own region (its market's). A 429, a
@@ -41,11 +42,13 @@ pub fn market_region(slug: &str) -> Option<&'static str> {
     REGIONS.into_iter().find(|r| *r == first)
 }
 
-/// One item to stop listing.
+/// One item to stop listing. A `trap` hides lots bought at `price` or more; its `copper` is the
+/// lower price they mostly sold at.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StopItem {
     pub item_id: i64,
     pub reason: &'static str,
+    pub price: Option<i64>,
     pub copper: i64,
     pub lots: i64,
     pub listed_at: i64,
@@ -65,14 +68,27 @@ pub struct Advice<T> {
     pub markets: BTreeMap<String, T>,
 }
 
+/// What GoldCap players see of one item: how many have it listed now, hours to sell at each
+/// price (cheapest first), and whether it sells fast.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Note {
+    pub crowd: Option<i64>,
+    pub pace: Vec<(i64, Number)>,
+    pub hot: bool,
+}
+
 pub type StopList = Advice<Vec<StopItem>>;
 pub type Suggested = Advice<Profile>;
+pub type Notes = Advice<BTreeMap<i64, Note>>;
+/// The stop list answer: the list and, when it carries them, the market notes.
+pub type StopAnswer = (StopList, Option<Notes>);
 
 /// What `AppData.lua` carries for one install.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Kept {
     pub stop_list: Option<StopList>,
     pub suggested: Option<Suggested>,
+    pub market_notes: Option<Notes>,
 }
 
 fn int(v: &Value) -> Option<i64> {
@@ -100,11 +116,14 @@ fn is_market_key(key: &str) -> bool {
 
 fn stop_item(v: &Value) -> Option<StopItem> {
     let positive = |k: &str| int(&v[k]).filter(|n| *n > 0);
+    let reason = ["losing", "stuck", "trap"].into_iter().find(|r| v["r"].as_str() == Some(*r))?;
+    let price = if reason == "trap" { Some(positive("p")?) } else { None };
     Some(StopItem {
         item_id: positive("i").filter(|i| *i <= crate::forever::ITEM_MAX_ID)?,
-        reason: ["losing", "stuck"].into_iter().find(|r| v["r"].as_str() == Some(*r))?,
-        copper: int(&v["g"]).filter(|g| *g >= 0)?,
-        lots: positive("n")?,
+        reason,
+        price,
+        copper: int(&v["g"]).filter(|g| *g >= 0 && !matches!(price, Some(p) if *g >= p))?,
+        lots: positive("n").filter(|n| price.is_none() || *n >= 3)?,
         listed_at: positive("t")?,
     })
 }
@@ -128,14 +147,43 @@ fn profile(v: &Value) -> Option<Profile> {
     (p != Profile::default()).then_some(p)
 }
 
-/// A 200 answer: refused whole when it is not version 1 with a time and markets; a market key,
-/// item, setting or reason that does not read is dropped alone, and so is a market left empty.
-pub fn parse<T>(body: &str, market: fn(&Value) -> Option<T>) -> Result<Advice<T>, String> {
-    let v: Value = serde_json::from_str(body).map_err(|e| format!("not JSON ({e})"))?;
+fn pace(v: &Value) -> Option<Vec<(i64, Number)>> {
+    let steps = v
+        .as_array()?
+        .iter()
+        .map(|step| {
+            let [price, hours] = step.as_array()?.as_slice() else { return None };
+            let hours = hours.as_number().filter(|h| h.as_f64().is_some_and(|f| f >= 0.0))?;
+            Some((int(price).filter(|p| *p > 0)?, hours.clone()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!steps.is_empty() && steps.windows(2).all(|w| w[0].0 < w[1].0)).then_some(steps)
+}
+
+/// A note, dropped whole when any field it has does not read, or when it has none.
+fn note(v: &Value) -> Option<Note> {
+    let n = Note {
+        crowd: if v["crowd"].is_null() { None } else { Some(int(&v["crowd"]).filter(|c| *c >= 3)?) },
+        pace: if v["pace"].is_null() { Vec::new() } else { pace(&v["pace"])? },
+        hot: if v["hot"].is_null() { false } else { v["hot"].as_bool()? },
+    };
+    (n != Note::default()).then_some(n)
+}
+
+fn notes(v: &Value) -> Option<BTreeMap<i64, Note>> {
+    let item = |k: &str| k.parse().ok().filter(|i: &i64| (1..=crate::forever::ITEM_MAX_ID).contains(i) && i.to_string() == k);
+    let notes: BTreeMap<i64, Note> = v.as_object()?.iter().filter_map(|(k, n)| Some((item(k)?, note(n)?))).collect();
+    (!notes.is_empty()).then_some(notes)
+}
+
+/// One version 1 answer with its time under `at_key`: refused whole without them or markets; a
+/// market key, item, setting or reason that does not read is dropped alone, and so is a market
+/// left empty.
+fn advice<T>(v: &Value, at_key: &str, market: fn(&Value) -> Option<T>) -> Result<Advice<T>, String> {
     if v["v"].as_i64() != Some(1) {
         return Err(format!("version {}", v["v"]));
     }
-    let at = int(&v["generatedAt"]).filter(|t| *t > 0).ok_or("no generatedAt")?;
+    let at = int(&v[at_key]).filter(|t| *t > 0).ok_or(format!("no {at_key}"))?;
     let markets = v["markets"]
         .as_object()
         .ok_or("no markets")?
@@ -146,8 +194,21 @@ pub fn parse<T>(body: &str, market: fn(&Value) -> Option<T>) -> Result<Advice<T>
     Ok(Advice { at, markets })
 }
 
+/// A 200 answer, read as `advice`.
+pub fn parse<T>(body: &str, market: fn(&Value) -> Option<T>) -> Result<Advice<T>, String> {
+    let v: Value = serde_json::from_str(body).map_err(|e| format!("not JSON ({e})"))?;
+    advice(&v, "generatedAt", market)
+}
+
+#[cfg(test)]
 pub fn parse_stop_list(body: &str) -> Result<StopList, String> {
     parse(body, stop_items)
+}
+
+/// The stop list answer; its `marketNotes` go alone when they do not read.
+pub fn parse_stop_answer(body: &str) -> Result<StopAnswer, String> {
+    let v: Value = serde_json::from_str(body).map_err(|e| format!("not JSON ({e})"))?;
+    Ok((advice(&v, "generatedAt", stop_items)?, advice(&v["marketNotes"], "at", notes).ok()))
 }
 
 pub fn parse_suggested(body: &str) -> Result<Suggested, String> {
@@ -158,7 +219,7 @@ struct Held {
     /// `forever::token_print` of the token, and the region, it was asked with.
     token: String,
     region: &'static str,
-    stop_list: Option<(i64, StopList)>,
+    stop_list: Option<(i64, StopAnswer)>,
     suggested: Option<(i64, Suggested)>,
 }
 
@@ -182,9 +243,13 @@ pub fn kept(install: &str, token: &str, now: i64) -> Kept {
         .unwrap_or_else(|p| p.into_inner())
         .get(install)
         .filter(|h| !token.is_empty() && h.token == print)
-        .map(|h| Kept {
-            stop_list: h.stop_list.as_ref().filter(|(at, _)| fresh(*at)).map(|(_, s)| s.clone()),
-            suggested: h.suggested.as_ref().filter(|(at, _)| fresh(*at)).map(|(_, s)| s.clone()),
+        .map(|h| {
+            let (stop_list, market_notes) = h.stop_list.as_ref().filter(|(at, _)| fresh(*at)).map(|(_, s)| s.clone()).unzip();
+            Kept {
+                stop_list,
+                suggested: h.suggested.as_ref().filter(|(at, _)| fresh(*at)).map(|(_, s)| s.clone()),
+                market_notes: market_notes.flatten(),
+            }
         })
         .unwrap_or_default()
 }
@@ -202,9 +267,9 @@ async fn ask<T>(
     url: String,
     region: &str,
     token: &str,
-    parse: fn(&str) -> Result<Advice<T>, String>,
+    parse: fn(&str) -> Result<T, String>,
     logger: &crate::logging::Logger,
-) -> Answer<Advice<T>> {
+) -> Answer<T> {
     let request = client.get(&url).query(&[("region", region)]).bearer_auth(token);
     match crate::region::fetch_capped(request, crate::sync::CLIENT_TIMEOUT, None).await {
         Ok(crate::region::Fetched::Fresh { body, .. }) => match parse(&body) {
@@ -234,7 +299,7 @@ async fn ask<T>(
     }
 }
 
-fn settle<T>(previous: Option<(i64, Advice<T>)>, answer: Answer<Advice<T>>, now: i64) -> Option<(i64, Advice<T>)> {
+fn settle<T>(previous: Option<(i64, T)>, answer: Answer<T>, now: i64) -> Option<(i64, T)> {
     match answer {
         Answer::Good(a) => Some((now, a)),
         Answer::Gone => None,
@@ -258,7 +323,7 @@ pub async fn refresh(
     let (Some(region), false) = (region, token.is_empty()) else { return false };
     let previous = previous.filter(|h| h.token == print && h.region == region);
     let (stop_before, suggested_before) = previous.map_or((None, None), |h| (h.stop_list, h.suggested));
-    let stop = ask(client, format!("{base}/v1/companion/stoplist"), region, token, parse_stop_list, logger).await;
+    let stop = ask(client, format!("{base}/v1/companion/stoplist"), region, token, parse_stop_answer, logger).await;
     let suggested = ask(client, format!("{base}/v1/companion/profile"), region, token, parse_suggested, logger).await;
     let answered = matches!(suggested, Answer::Good(_));
     let held = Held {
@@ -288,14 +353,18 @@ fn render_one<T>(name: &str, advice: Option<&Advice<T>>, market: impl Fn(&T) -> 
 }
 
 /// `stopList = { v = 1, at = …, markets = { ['6938|Horde'] = { { i = …, r = '…', g = …, n = …, t = … } } } }`
-/// and `suggestedSettings = { v = 1, at = …, markets = { ['6938|Horde'] = { settings = { … }, why = { … } } } }`,
+/// (a trap with `p = …` after `r`), `suggestedSettings = { v = 1, at = …, markets = { ['6938|Horde'] = { settings = { … }, why = { … } } } }`
+/// and `marketNotes = { v = 1, at = …, markets = { ['6938|Horde'] = { [2589] = { crowd = …, pace = { { …, … } }, hot = true } } } }`,
 /// each only while it holds a market.
 pub fn render(kept: &Kept) -> Vec<String> {
     let stop = render_one("stopList", kept.stop_list.as_ref(), |items| {
         table(
             items
                 .iter()
-                .map(|s| format!("{{ i = {}, r = '{}', g = {}, n = {}, t = {} }}", s.item_id, s.reason, s.copper, s.lots, s.listed_at))
+                .map(|s| {
+                    let p = s.price.map(|p| format!("p = {p}, ")).unwrap_or_default();
+                    format!("{{ i = {}, r = '{}', {p}g = {}, n = {}, t = {} }}", s.item_id, s.reason, s.copper, s.lots, s.listed_at)
+                })
                 .collect(),
         )
     });
@@ -304,7 +373,23 @@ pub fn render(kept: &Kept) -> Vec<String> {
         let why = p.why.iter().map(|(k, r)| format!("{k} = '{r}'")).collect();
         format!("{{ settings = {}, why = {} }}", table(settings), table(why))
     });
-    stop.into_iter().chain(suggested).collect()
+    let notes = render_one("marketNotes", kept.market_notes.as_ref(), |items| {
+        table(
+            items
+                .iter()
+                .map(|(id, n)| {
+                    let pace = table(n.pace.iter().map(|(p, h)| format!("{{ {p}, {h} }}")).collect());
+                    let fields = [
+                        n.crowd.map(|c| format!("crowd = {c}")),
+                        (!n.pace.is_empty()).then(|| format!("pace = {pace}")),
+                        n.hot.then(|| "hot = true".to_string()),
+                    ];
+                    format!("[{id}] = {}", table(fields.into_iter().flatten().collect()))
+                })
+                .collect(),
+        )
+    });
+    stop.into_iter().chain(suggested).chain(notes).collect()
 }
 
 #[cfg(test)]
@@ -320,6 +405,12 @@ pub(crate) mod tests {
         "6938|Horde":{"settings":{"foreverMinimumProfitCopper":5000,"foreverCommodityMinimumProfitCopper":2000,"maxCapitalShare":0.05,"maxQuantity":200,"postDuration":3},
                          "why":{"foreverMinimumProfitCopper":"raise_floor_losses","postDuration":"duration_24h"}},
         "6938|Alliance":{"settings":{"maxQuantity":40},"why":{}}}}"#;
+
+    pub(crate) const TRAPS_AND_NOTES: &str = r#"{"v":1,"generatedAt":1796000000,"markets":{
+        "6938|Horde":[{"i":2589,"r":"trap","p":1500,"g":1100,"n":4,"t":1795990000},{"i":9765,"r":"stuck","g":120,"n":1,"t":1795980000}]},
+        "marketNotes":{"v":1,"at":1796000050,"markets":{
+            "6938|Horde":{"2589":{"crowd":6,"pace":[[1500,6],[1800,48]],"hot":true},"14047":{"hot":true}},
+            "6938|Alliance":{"4461":{"crowd":3},"2592":{"pace":[[900,1.5]]}}}}}"#;
 
     fn logger(label: &str) -> crate::logging::Logger {
         let dir = std::env::temp_dir().join(format!("goldcap-advice-{label}-{}", std::process::id()));
@@ -341,7 +432,7 @@ pub(crate) mod tests {
         assert_eq!(stop.markets.len(), 2);
         assert_eq!(
             stop.markets["6938|Horde"],
-            vec![StopItem { item_id: 2589, reason: "losing", copper: 4500, lots: 3, listed_at: 1795990000 }]
+            vec![StopItem { item_id: 2589, reason: "losing", price: None, copper: 4500, lots: 3, listed_at: 1795990000 }]
         );
         let suggested = parse_suggested(PROFILE).unwrap();
         let p = &suggested.markets["6938|Horde"];
@@ -379,7 +470,7 @@ pub(crate) mod tests {
 
     #[test]
     fn two_markets_render_as_lua_the_addon_reads() {
-        let kept = Kept { stop_list: Some(parse_stop_list(STOP_LIST).unwrap()), suggested: Some(parse_suggested(PROFILE).unwrap()) };
+        let kept = Kept { stop_list: Some(parse_stop_list(STOP_LIST).unwrap()), suggested: Some(parse_suggested(PROFILE).unwrap()), ..Kept::default() };
         let fields = render(&kept);
         assert_eq!(
             fields[0],
@@ -401,9 +492,110 @@ maxQuantity = 200, postDuration = 3 }, why = { foreverMinimumProfitCopper = 'rai
         assert_eq!(r, "losing");
         assert!(t.contains_key("stopList").unwrap());
 
-        let empty = Kept { stop_list: Some(Advice { at: 1, markets: BTreeMap::new() }), suggested: Some(Advice { at: 1, markets: BTreeMap::new() }) };
+        let empty = Kept {
+            stop_list: Some(Advice { at: 1, markets: BTreeMap::new() }),
+            suggested: Some(Advice { at: 1, markets: BTreeMap::new() }),
+            market_notes: Some(Advice { at: 1, markets: BTreeMap::new() }),
+        };
         assert!(render(&empty).is_empty());
         assert!(render(&Kept::default()).is_empty());
+    }
+
+    #[test]
+    fn traps_and_notes_on_two_markets_render_as_lua_the_addon_reads() {
+        let (stop_list, market_notes) = parse_stop_answer(TRAPS_AND_NOTES).unwrap();
+        assert_eq!(
+            stop_list.markets["6938|Horde"][0],
+            StopItem { item_id: 2589, reason: "trap", price: Some(1500), copper: 1100, lots: 4, listed_at: 1795990000 }
+        );
+        let fields = render(&Kept { stop_list: Some(stop_list), market_notes, ..Kept::default() });
+        assert_eq!(
+            fields[0],
+            "stopList = { v = 1, at = 1796000000, markets = { ['6938|Horde'] = { { i = 2589, r = 'trap', p = 1500, g = 1100, n = 4, t = 1795990000 }, \
+{ i = 9765, r = 'stuck', g = 120, n = 1, t = 1795980000 } } } }"
+        );
+        assert_eq!(
+            fields[1],
+            "marketNotes = { v = 1, at = 1796000050, markets = { ['6938|Alliance'] = { [2592] = { pace = { { 900, 1.5 } } }, [4461] = { crowd = 3 } }, \
+['6938|Horde'] = { [2589] = { crowd = 6, pace = { { 1500, 6 }, { 1800, 48 } }, hot = true }, [14047] = { hot = true } } } }"
+        );
+        let lua = mlua::Lua::new();
+        lua.load(format!("T = {{ {} }}", fields.join(", "))).exec().unwrap();
+        let get = |expr: &str| -> f64 { lua.load(format!("return {expr}")).eval().unwrap() };
+        assert_eq!(get("T.stopList.markets['6938|Horde'][1].p"), 1500.0);
+        assert_eq!(get("T.marketNotes.markets['6938|Horde'][2589].pace[2][2]"), 48.0);
+        assert_eq!(get("T.marketNotes.markets['6938|Horde'][2589].crowd"), 6.0);
+        assert_eq!(get("T.marketNotes.markets['6938|Alliance'][2592].pace[1][2]"), 1.5);
+        let hot: bool = lua.load("return T.marketNotes.markets['6938|Horde'][14047].hot").eval().unwrap();
+        assert!(hot);
+    }
+
+    #[test]
+    fn a_bad_trap_or_note_is_dropped_alone() {
+        let good_item = r#"{"i":7,"r":"trap","p":10,"g":9,"n":3,"t":1}"#;
+        for b in [
+            r#"{"i":1,"r":"trap","p":"1500","g":1100,"n":4,"t":1}"#,
+            r#"{"i":1,"r":"trap","g":1100,"n":4,"t":1}"#,
+            r#"{"i":1,"r":"trap","p":1500,"g":1500,"n":4,"t":1}"#,
+            r#"{"i":1,"r":"trap","p":1500,"g":1100,"n":2,"t":1}"#,
+        ] {
+            let body = format!(r#"{{"v":1,"generatedAt":5,"markets":{{"6938|Horde":[{b},{good_item}]}}}}"#);
+            assert_eq!(parse_stop_list(&body).unwrap().markets["6938|Horde"].len(), 1, "{b}");
+        }
+        let good_note = r#""8":{"crowd":3,"pace":[[10,1],[20,0]],"hot":false}"#;
+        for b in [
+            r#""1":{"crowd":2}"#,
+            r#""1":{"pace":[]}"#,
+            r#""1":{"pace":[[20,1],[10,2]]}"#,
+            r#""1":{"pace":[[10,-1]]}"#,
+            r#""1":{"pace":[[10,1,2]]}"#,
+            r#""1":{"crowd":6,"hot":"yes"}"#,
+            r#""1":{}"#,
+            r#""01":{"crowd":6}"#,
+            r#""0":{"crowd":6}"#,
+        ] {
+            let body = format!(r#"{{"v":1,"generatedAt":5,"markets":{{}},"marketNotes":{{"v":1,"at":5,"markets":{{"6938|Horde":{{{b},{good_note}}}}}}}}}"#);
+            let notes = parse_stop_answer(&body).unwrap().1.unwrap();
+            assert_eq!(notes.markets["6938|Horde"].keys().collect::<Vec<_>>(), [&8], "{b}");
+        }
+        for whole in [r#""marketNotes":{"v":2,"at":5,"markets":{}}"#, r#""marketNotes":{"v":1,"markets":{}}"#, r#""marketNotes":7"#] {
+            let body = format!(r#"{{"v":1,"generatedAt":5,"markets":{{"6938|Horde":[{good_item}]}},{whole}}}"#);
+            let (stop, notes) = parse_stop_answer(&body).unwrap();
+            assert_eq!((stop.markets.len(), notes), (1, None), "{whole}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_notes_live_and_go_with_the_stop_list() {
+        let install = "test-advice-notes";
+        let log = logger("notes");
+        let client = crate::sync::build_client();
+        let unavailable = || answer("503 Service Unavailable", "{}");
+        let (base, _) = serve_forever(vec![
+            answer("200 OK", TRAPS_AND_NOTES),
+            answer("200 OK", PROFILE),
+            unavailable(),
+            unavailable(),
+            answer("200 OK", STOP_LIST),
+            unavailable(),
+            answer("200 OK", TRAPS_AND_NOTES),
+            unavailable(),
+            answer("401 Unauthorized", "{}"),
+            unavailable(),
+        ]);
+        let t0 = 1_796_000_000;
+        refresh(&client, &base, install, "tok", Some("eu"), t0, &log).await;
+        refresh(&client, &base, install, "tok", Some("eu"), t0 + 60, &log).await;
+        assert!(kept(install, "tok", t0 + 60).market_notes.is_some(), "a 503 keeps them");
+        assert_eq!(kept(install, "tok", t0 + KEEP_SECS + 1), Kept::default(), "past 24 hours");
+        refresh(&client, &base, install, "tok", Some("eu"), t0 + 120, &log).await;
+        let k = kept(install, "tok", t0 + 120);
+        assert!(k.stop_list.is_some() && k.market_notes.is_none(), "an answer without them drops them");
+        refresh(&client, &base, install, "tok", Some("eu"), t0 + 180, &log).await;
+        assert!(kept(install, "tok", t0 + 180).market_notes.is_some());
+        refresh(&client, &base, install, "tok", Some("eu"), t0 + 240, &log).await;
+        let k = kept(install, "tok", t0 + 240);
+        assert!(k.stop_list.is_none() && k.market_notes.is_none(), "a 401 forgets them");
     }
 
     #[tokio::test]
