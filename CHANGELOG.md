@@ -4,6 +4,10 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.33.0 (unreleased)
+
+- WoW: Forever: the Companion brings your stop list and suggested settings from goldcap.gg into the addon, if your account has them.
+
 ## 1.32.0 (2026-12-10)
 
 - Paired with a goldcap.gg account that has Pro, the Companion now shows a PRO badge next to its name, and Settings says it is paired with your Pro account.

@@ -1464,6 +1464,15 @@ pub async fn sync_forever_at_root(
         // refusal unpairs, so a site without this route (a rollback) never stops the uploads.
         if !token.is_empty() && !state.installs.get(&key).is_some_and(|e| e.unauthorized) {
             crate::open_lots::refresh(client, base, crate::open_lots::Game::Forever, &key, &token, logger).await;
+            // The stop list and suggested settings, asked with this install's region, as the open
+            // lots: a refusal forgets them and nothing else. The addon's own settings go up only
+            // while the suggestions answer.
+            let region = market.as_deref().and_then(crate::forever_advice::market_region);
+            if crate::forever_advice::refresh(client, base, &key, &token, region, now, logger).await {
+                if let Some(region) = region {
+                    crate::forever_settings::send(client, base, &key, &token, region, &game.saved_vars, logger).await;
+                }
+            }
         }
         let entry = state.installs.entry(key.clone()).or_default();
         entry.crowd_items = crowd.as_ref().map(|(_, s)| s.items);
@@ -1481,6 +1490,7 @@ pub async fn sync_forever_at_root(
         // only from this install's Forever saves.
         let transfers = crate::savedvars::unclaimed_transfers(&game.saved_vars, crate::savedvars::is_forever_file);
         let open_lots = if can_upload { crate::open_lots::kept(&key, &token) } else { Vec::new() };
+        let advice = if can_upload { crate::forever_advice::kept(&key, &token, now) } else { Default::default() };
         let written = match crate::luafile::write_forever_app_data(
             &crate::luafile::addon_dir(&game.dir),
             interface,
@@ -1489,6 +1499,7 @@ pub async fn sync_forever_at_root(
             &impacts,
             &transfers,
             &open_lots,
+            &advice,
             now,
         ) {
             Ok(()) => {
@@ -3035,6 +3046,75 @@ pub(crate) mod tests {
         assert!(!seen.iter().any(|l| l.starts_with(FOREVER_LOTS)), "{seen:?}");
         assert!(!m.app_data().contains("openLots"));
     }
+
+    const STOP_LIST: &str = "GET /v1/companion/stoplist?region=us ";
+    const PROFILE: &str = "GET /v1/companion/profile?region=us ";
+    const SETTINGS_SENT: &str = "POST /v1/companion/settings ";
+
+    /// A save with the addon's sniper settings beside the fold.
+    fn sniper_fold() -> String {
+        format!(
+            "{}\nGoldCapDB.settings = {{ sniper = {{ foreverMinimumProfitCopper = 5000, foreverCommodityMinimumProfitCopper = 1500, \
+maxCapitalShare = 0.05, maxQuantity = 200, postDuration = 3, stopListShown = {{ [2589] = 1795990000 }} }} }}\n",
+            horde_fold(1_790_464_249, "Horde")
+        )
+    }
+
+    #[tokio::test]
+    async fn with_pro_plus_the_lists_reach_app_data_in_the_installs_region_and_the_settings_go_up_once() {
+        use crate::forever_advice::tests as advice;
+        let m = Market::new("pro-plus", &sniper_fold(), "tok");
+        let routes = || {
+            vec![
+                (SCAN, scan_accepted()),
+                (STOP_LIST, answer("200 OK", advice::STOP_LIST)),
+                (PROFILE, answer("200 OK", advice::PROFILE)),
+                (SETTINGS_SENT, answer("200 OK", r#"{"stored":true}"#)),
+            ]
+        };
+        let (_, seen) = m.tick(routes()).await;
+        let lua = m.app_data();
+        assert!(lua.contains("stopList = { v = 1, at = 1796000000, markets = { ['Mirage|Alliance'] = "), "{lua}");
+        assert!(lua.contains("suggestedSettings = { v = 1, at = 1796000100, "), "{lua}");
+        assert!(lua.find("suggestedSettings").unwrap() < lua.find("writtenAt").unwrap());
+        assert_eq!(seen.iter().filter(|l| l.starts_with(SETTINGS_SENT)).count(), 1, "{seen:?}");
+        let (_, seen) = m.tick(routes()).await;
+        assert!(!seen.iter().any(|l| l.starts_with(SETTINGS_SENT)), "unchanged: not sent again {seen:?}");
+
+        // A 503 keeps both lists; a 403 forgets them and sends nothing.
+        let (_, seen) = m.tick(vec![(STOP_LIST, answer("503 Service Unavailable", "{}")), (PROFILE, answer("503 Service Unavailable", "{}"))]).await;
+        assert!(m.app_data().contains("stopList") && m.app_data().contains("suggestedSettings"));
+        assert!(!seen.iter().any(|l| l.starts_with(SETTINGS_SENT)));
+        let refused = || answer("403 Forbidden", r#"{"error":"not_entitled"}"#);
+        crate::forever_settings::forget_all();
+        let (state, seen) = m.tick(vec![(STOP_LIST, refused()), (PROFILE, refused())]).await;
+        assert!(!seen.iter().any(|l| l.starts_with(SETTINGS_SENT)), "after a 403 nothing is sent: {seen:?}");
+        assert!(!state.installs[&m.install_key()].unauthorized, "the lists alone never unpair");
+        let lua = m.app_data();
+        assert!(!lua.contains("stopList") && !lua.contains("suggestedSettings"), "{lua}");
+    }
+
+    #[tokio::test]
+    async fn without_pro_plus_app_data_is_byte_for_byte_what_it_was() {
+        let empty = r#"{"v":1,"generatedAt":1796000000,"markets":{}}"#;
+        let refused = answer("403 Forbidden", r#"{"error":"not_entitled"}"#);
+        let mut files = Vec::new();
+        for (label, lists) in [
+            ("none", vec![]),
+            ("refused", vec![(STOP_LIST, refused.clone()), (PROFILE, refused)]),
+            ("empty", vec![(STOP_LIST, answer("200 OK", empty)), (PROFILE, answer("200 OK", empty))]),
+        ] {
+            let m = Market::new(&format!("pro-plus-{label}"), &horde_fold(1_790_464_249, "Horde"), "tok");
+            let mut routes = vec![(SCAN, scan_accepted()), (CROWD, crowd_found("us-x-horde"))];
+            routes.extend(lists);
+            let (_, seen) = m.tick(routes).await;
+            assert!(!seen.iter().any(|l| l.starts_with(SETTINGS_SENT)), "{label}: {seen:?}");
+            files.push(m.app_data());
+        }
+        assert!(files[0].contains("foreverString"));
+        assert_eq!(files[1], files[0]);
+        assert_eq!(files[2], files[0]);
+    }
     fn gear_found(body: &str) -> String {
         gear_answer(body, "W/\"gcg-us-x-horde-1\"")
     }
@@ -3417,6 +3497,8 @@ pub(crate) mod tests {
             answer("200 OK", "{}"), // the ledger rows of the file
             answer("500 Internal Server Error", "{}"), // the crowd prices: not this test's business
             answer("500 Internal Server Error", "{}"), // the open lots: not this test's business
+            answer("500 Internal Server Error", "{}"), // the stop list: not this test's business
+            answer("500 Internal Server Error", "{}"), // the suggested settings: not this test's business
             answer("200 OK", runs),
         ]);
         sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 1).await;

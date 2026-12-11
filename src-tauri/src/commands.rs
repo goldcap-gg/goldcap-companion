@@ -323,8 +323,10 @@ pub fn unpair(app: AppHandle, state: State<AppState>) -> Result<(), String> {
     }
 
     save_config(app, state.clone(), config)?;
-    // The open purchase lots in AppData.lua belong to the account just unpaired: the sync that
-    // follows writes the file without them.
+    crate::forever_advice::forget_all();
+    crate::forever_settings::forget_all();
+    // The open purchase lots, the stop list and the suggested settings in AppData.lua belong to
+    // the account just unpaired: the sync that follows writes the file without them.
     let _ = state.trigger_tx.try_send(());
     Ok(())
 }
