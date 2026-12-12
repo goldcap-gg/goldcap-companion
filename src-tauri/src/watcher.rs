@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::{AccessKind, AccessMode};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::{mpsc, watch};
 
 use crate::config::Config;
@@ -40,6 +41,17 @@ pub fn is_goldcap_savedvars(path: &Path) -> bool {
 /// watched: the file's own event never comes, but the folder's does.
 fn is_savedvars_dir(path: &Path) -> bool {
     path.file_name().is_some_and(|f| f == "SavedVariables")
+}
+
+/// Whether an event can mean the file was written. Linux's inotify also reports every open of
+/// the file, and each sync reads GoldCap.lua: counting opens made every sync start the next one,
+/// three seconds later, for as long as the Companion ran.
+fn is_write(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        EventKind::Access(_) => false,
+        _ => true,
+    }
 }
 
 /// Debounce state: every event pushes the deadline out; the deadline firing
@@ -217,6 +229,9 @@ fn build_watcher(
 ) -> Option<RecommendedWatcher> {
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
+            if !is_write(&event.kind) {
+                return;
+            }
             let created = event.kind.is_create();
             for p in event
                 .paths
@@ -336,6 +351,47 @@ mod tests {
                 p.display()
             );
         }
+    }
+
+    #[test]
+    fn opening_or_reading_the_file_is_not_a_write() {
+        use notify::event::{CreateKind, DataChange, ModifyKind};
+        assert!(!is_write(&EventKind::Access(AccessKind::Open(AccessMode::Any))));
+        assert!(!is_write(&EventKind::Access(AccessKind::Read)));
+        assert!(!is_write(&EventKind::Access(AccessKind::Close(AccessMode::Read))));
+        assert!(is_write(&EventKind::Access(AccessKind::Close(AccessMode::Write))));
+        assert!(is_write(&EventKind::Create(CreateKind::File)));
+        assert!(is_write(&EventKind::Modify(ModifyKind::Data(DataChange::Any))));
+        assert!(is_write(&EventKind::Any));
+    }
+
+    #[tokio::test]
+    async fn reading_goldcap_lua_does_not_trigger_a_sync() {
+        let dir = std::env::temp_dir().join(format!(
+            "goldcap-watcher-read-{}",
+            std::process::id()
+        ));
+        let sv = dir.join("Account").join("ACC1").join("SavedVariables");
+        std::fs::create_dir_all(&sv).unwrap();
+        let file = sv.join("GoldCap.lua");
+        std::fs::write(&file, "GOLDCAP_DB = {}").unwrap();
+
+        let logger_dir = dir.join("log");
+        std::fs::create_dir_all(&logger_dir).unwrap();
+        let logger = crate::logging::Logger::new(&logger_dir).unwrap();
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let w = build_watcher(dir.join("Account"), tx, &logger)
+            .expect("watcher should start on an existing dir");
+
+        // What every sync does: read the file, and only read it.
+        let _ = std::fs::read_to_string(&file).unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+
+        drop(w);
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(got.is_err(), "a read of GoldCap.lua was taken for a write: {got:?}");
     }
 
     #[tokio::test]
