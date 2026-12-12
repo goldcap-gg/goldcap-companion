@@ -700,6 +700,20 @@ pub struct ForeverState {
     /// sent.
     #[serde(default)]
     pub loot_stamps: BTreeMap<String, (i64, u64)>,
+    /// SavedVariables path → the prints (`forever_loot::print`) of the names and instances
+    /// goldcap.gg has taken from that file. Only prints still in the file are kept.
+    #[serde(default)]
+    pub names_sent: BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// SavedVariables path → the file's (mtime, length) when every name in it had been sent.
+    #[serde(default)]
+    pub names_stamps: BTreeMap<String, (i64, u64)>,
+    /// SavedVariables path → the prints of the farm sessions goldcap.gg has taken from that file.
+    /// Only prints still in the file are kept.
+    #[serde(default)]
+    pub farm_sent: BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// SavedVariables path → the file's (mtime, length) when every farm session in it had been sent.
+    #[serde(default)]
+    pub farm_stamps: BTreeMap<String, (i64, u64)>,
     /// SavedVariables path → the fold `at` the site has had its say about.
     pub sent: BTreeMap<String, i64>,
     /// SavedVariables path → the `at` of the skipped fold already logged, so the log says why
@@ -1392,6 +1406,60 @@ pub async fn sync_forever_at_root(
                     crate::forever_runs::PurchasePass::Complete => {
                         if let Some(s) = stamp {
                             state.loot_stamps.insert(file_key, s);
+                        }
+                    }
+                    crate::forever_runs::PurchasePass::Incomplete => {}
+                    crate::forever_runs::PurchasePass::Unauthorized => {
+                        refuse(state.installs.entry(key.clone()).or_default(), &print);
+                        break;
+                    }
+                }
+            }
+        }
+        // The names of what was looted, so the site can name what the loot counts point at.
+        if !token.is_empty() && !state.installs.get(&key).is_some_and(|e| e.unauthorized) {
+            for file in &game.saved_vars {
+                let file_key = file.to_string_lossy().into_owned();
+                let stamp = file_stamp(file);
+                if stamp.is_some() && state.names_stamps.get(&file_key).copied() == stamp {
+                    continue;
+                }
+                let mut sent = state.names_sent.remove(&file_key).unwrap_or_default();
+                let pass = crate::forever_names::send_names(client, base, &token, file, &mut sent, logger).await;
+                if !sent.is_empty() {
+                    state.names_sent.insert(file_key.clone(), sent);
+                }
+                match pass {
+                    crate::forever_runs::PurchasePass::Complete => {
+                        if let Some(s) = stamp {
+                            state.names_stamps.insert(file_key, s);
+                        }
+                    }
+                    crate::forever_runs::PurchasePass::Incomplete => {}
+                    crate::forever_runs::PurchasePass::Unauthorized => {
+                        refuse(state.installs.entry(key.clone()).or_default(), &print);
+                        break;
+                    }
+                }
+            }
+        }
+        // Ended farm sessions, only after the player agreed in the addon.
+        if !token.is_empty() && !state.installs.get(&key).is_some_and(|e| e.unauthorized) {
+            for file in &game.saved_vars {
+                let file_key = file.to_string_lossy().into_owned();
+                let stamp = file_stamp(file);
+                if stamp.is_some() && state.farm_stamps.get(&file_key).copied() == stamp {
+                    continue;
+                }
+                let mut sent = state.farm_sent.remove(&file_key).unwrap_or_default();
+                let pass = crate::forever_farm::send_farm(client, base, &token, file, &mut sent, logger).await;
+                if !sent.is_empty() {
+                    state.farm_sent.insert(file_key.clone(), sent);
+                }
+                match pass {
+                    crate::forever_runs::PurchasePass::Complete => {
+                        if let Some(s) = stamp {
+                            state.farm_stamps.insert(file_key, s);
                         }
                     }
                     crate::forever_runs::PurchasePass::Incomplete => {}
@@ -2645,6 +2713,16 @@ pub(crate) mod tests {
         assert!(text.contains(r#""loot_sent":{"/a":{"0123456789abcdef:3":{"hash":"ab12","region":3,"build":"1.60.1.70938"}}}"#), "{text}");
         assert!(text.contains(r#""loot_stamps":{"/a":[7,42]}"#), "{text}");
 
+        // And for the loot names and the farm sessions.
+        assert!(loaded.names_sent.is_empty() && loaded.names_stamps.is_empty());
+        assert!(loaded.farm_sent.is_empty() && loaded.farm_stamps.is_empty());
+        new.names_sent.insert("/a".into(), ["ab12".to_string()].into());
+        new.farm_sent.insert("/a".into(), ["cd34".to_string()].into());
+        new.farm_stamps.insert("/a".into(), (7, 42));
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<ForeverState>(&text).unwrap(), new);
+        assert!(text.contains(r#""names_sent":{"/a":["ab12"]}"#) && text.contains(r#""farm_sent":{"/a":["cd34"]}"#), "{text}");
+
         // And for a market looked up from the fold: a file from before it has none.
         assert_eq!(loaded.installs["/w"].market_lookup, None);
         let key = MarketKey { region: 3, server: Some("6949".into()), realm: String::new(), faction: Some("Horde".into()) };
@@ -3553,6 +3631,60 @@ pub(crate) mod tests {
         let (base, _seen) = serve_forever(vec![answer("401 Unauthorized", r#"{"error":"unauthorized"}"#)]);
         let refused = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 4).await;
         assert!(refused.installs.values().any(|e| e.unauthorized), "{:?}", refused.installs);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_paired_forever_install_sends_its_names_and_shared_farm_sessions_once_and_unpaired_sends_none() {
+        let guid = "Player-5826-0A1B2C3D";
+        let lua = |share: &str| {
+            format!(
+                r#"GoldCapDB = {{ client = {{ interface = 16001, build = "1.60.1.71309", regionId = 3 }}, foreverLoot = {{ v = 1, id = "0123456789abcdef" }},
+                  foreverNames = {{ v = 1, locale = "enUS", names = {{ ["c:3100"] = "Elder Mottled Boar" }} }},
+                  forever = {{ {share} farm = {{ ["{guid}"] = {{ past = {{ {{ start = 1794600000, ended = 1794603600, loots = 4, coin = 90, lootPlayed = 3500 }} }} }} }} }} }}"#
+            )
+        };
+        let root = machine("forever-farm");
+        let sv = put(&root, "_forever_", &lua("farmShare = true,"));
+        let logger = crate::logging::Logger::new(&root.join("logs")).unwrap();
+        let store = std::sync::Mutex::new(std::collections::HashMap::new());
+        let lists = r#"{"v":3,"generatedAt":"2026-10-01T10:00:00.000Z","plan":"free","freeLines":5,"game":"forever","runs":[]}"#;
+
+        // Unpaired: nothing goes up (nothing listens on port 9 anyway).
+        let unpaired = sync_forever_at_root(&crate::sync::build_client(), "http://127.0.0.1:9", &root, &crate::config::Config::default(), &logger, &root.join("s.json"), &store, 1).await;
+        assert!(unpaired.names_sent.is_empty() && unpaired.names_stamps.is_empty());
+        assert!(unpaired.farm_sent.is_empty() && unpaired.farm_stamps.is_empty());
+
+        let config = crate::config::Config { companion_token: "tok".into(), ..crate::config::Config::default() };
+        let (base, seen) = serve_forever(vec![answer("200 OK", "{}"), answer("200 OK", "{}"), answer("500 Internal Server Error", "{}"), answer("200 OK", lists)]);
+        let state = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 2).await;
+        let first: Vec<String> = seen.try_iter().collect();
+        assert_eq!(first.len(), 4, "{first:?}");
+        assert!(first[0].starts_with("POST /v1/forever/loot-names "), "{first:?}");
+        assert!(first[1].starts_with("POST /v1/forever/farm-sessions "), "{first:?}");
+        assert!(first[1].contains(r#""installId":"0123456789abcdef","start":1794600000"#), "{first:?}");
+        assert!(first.iter().all(|r| !r.contains(guid)), "{first:?}");
+        let key = sv.to_string_lossy().into_owned();
+        assert_eq!(state.names_sent.get(&key).map(|s| s.len()), Some(1));
+        assert_eq!(state.farm_sent.get(&key).map(|s| s.len()), Some(1));
+        assert!(state.names_stamps.contains_key(&key) && state.farm_stamps.contains_key(&key));
+        let saved = std::fs::read_to_string(root.join("s.json")).unwrap_or_default();
+        assert!(!saved.contains(guid), "{saved}");
+
+        // Same file next tick: not re-read, not re-sent. Only the open lots and the lists are asked for again.
+        let (base, seen) = serve_forever(vec![answer("500 Internal Server Error", "{}"), answer("200 OK", lists), answer("200 OK", "{}")]);
+        sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 3).await;
+        let second: Vec<String> = seen.try_iter().collect();
+        assert_eq!(second.len(), 2, "{second:?}");
+        assert!(second[0].starts_with("GET /v1/forever/ledger/open-lots/companion "), "{second:?}");
+
+        // Without the player's agreement the farm sessions are not read, and what was kept of them goes.
+        std::fs::write(&sv, lua("")).unwrap();
+        let (base, seen) = serve_forever(vec![answer("500 Internal Server Error", "{}"), answer("200 OK", lists), answer("200 OK", "{}")]);
+        let without = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 4).await;
+        let third: Vec<String> = seen.try_iter().collect();
+        assert!(third.iter().all(|r| !r.contains("farm-sessions") && !r.contains("loot-names")), "{third:?}");
+        assert!(!without.farm_sent.contains_key(&key));
         std::fs::remove_dir_all(&root).ok();
     }
 }
