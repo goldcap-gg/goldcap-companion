@@ -4,6 +4,11 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.33.0 (unreleased)
+
+- WoW: Forever: once paired, the Companion also shares the names of what you looted, so goldcap.gg can name the creatures and herbs in its drop rates. Nothing goes while loot counting is off in the addon.
+- WoW: Forever: if you agree to it in the GoldCap addon, the Companion shares your finished farm sessions (how long, what they gave and where), with no character or realm name. Without your agreement they are never read.
+
 ## 1.32.0 (2026-12-10)
 
 - Paired with a goldcap.gg account that has Pro, the Companion now shows a PRO badge next to its name, and Settings says it is paired with your Pro account.
