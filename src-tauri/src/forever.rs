@@ -1443,7 +1443,7 @@ pub async fn sync_forever_at_root(
                 }
             }
         }
-        // Ended farm sessions, only after the player agreed in the addon.
+        // Ended farm sessions, only while the addon says they are shared.
         if !token.is_empty() && !state.installs.get(&key).is_some_and(|e| e.unauthorized) {
             for file in &game.saved_vars {
                 let file_key = file.to_string_lossy().into_owned();
@@ -3640,7 +3640,7 @@ pub(crate) mod tests {
         let lua = |share: &str| {
             format!(
                 r#"GoldCapDB = {{ client = {{ interface = 16001, build = "1.60.1.71309", regionId = 3 }}, foreverLoot = {{ v = 1, id = "0123456789abcdef" }},
-                  foreverNames = {{ v = 1, locale = "enUS", names = {{ ["c:3100"] = "Elder Mottled Boar" }} }},
+                  foreverSourceNames = {{ v = 1, locale = "enUS", names = {{ ["c:3100"] = "Elder Mottled Boar" }} }},
                   forever = {{ {share} farm = {{ ["{guid}"] = {{ past = {{ {{ start = 1794600000, ended = 1794603600, loots = 4, coin = 90, lootPlayed = 3500 }} }} }} }} }} }}"#
             )
         };
@@ -3678,7 +3678,7 @@ pub(crate) mod tests {
         assert_eq!(second.len(), 2, "{second:?}");
         assert!(second[0].starts_with("GET /v1/forever/ledger/open-lots/companion "), "{second:?}");
 
-        // Without the player's agreement the farm sessions are not read, and what was kept of them goes.
+        // Not shared: the farm sessions are not read, and what was kept of them goes.
         std::fs::write(&sv, lua("")).unwrap();
         let (base, seen) = serve_forever(vec![answer("500 Internal Server Error", "{}"), answer("200 OK", lists), answer("200 OK", "{}")]);
         let without = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &root.join("s.json"), &store, 4).await;

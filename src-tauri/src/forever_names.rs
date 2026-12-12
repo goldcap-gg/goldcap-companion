@@ -1,4 +1,4 @@
-//! WoW: Forever names of what the player looted. The addon keeps, in `GoldCapDB.foreverNames`
+//! WoW: Forever names of what the player looted. The addon keeps, in `GoldCapDB.foreverSourceNames`
 //! (shape `v = 1`), the name the game showed for each creature and each herb, vein or chest the
 //! player looted, in the game's language, the instance each was looted in and those instances'
 //! names and party sizes. This module sends them to `POST /v1/forever/loot-names`, so the site can
@@ -98,7 +98,7 @@ fn read_store(db: &Table, passport: ClientPassport) -> Option<NamesStore> {
     if loot_off(db) {
         return None;
     }
-    let store = table(db, "foreverNames")?;
+    let store = table(db, "foreverSourceNames")?;
     if opt_exact_int(&store, "v") != Some(1) {
         return None;
     }
@@ -132,7 +132,7 @@ fn read_store(db: &Table, passport: ClientPassport) -> Option<NamesStore> {
 }
 
 /// The names one SavedVariables file holds, or None: not a WoW: Forever file, loot counting turned
-/// off, no `foreverNames` or one of another version or language, or nothing in it.
+/// off, no `foreverSourceNames` or one of another version or language, or nothing in it.
 pub fn read_names(lua_source: &str) -> Result<Option<NamesStore>, String> {
     with_forever_db(lua_source, read_store)
 }
@@ -208,7 +208,7 @@ mod tests {
 
     fn fixture() -> String {
         format!(
-            r#"GoldCapDB = {{ {CLIENT}, forever = {{ lootOff = false }}, foreverNames = {{ v = 1, locale = "enUS",
+            r#"GoldCapDB = {{ {CLIENT}, forever = {{ lootOff = false }}, foreverSourceNames = {{ v = 1, locale = "enUS",
               names = {{
                 ["c:3100"] = "Elder Mottled Boar",
                 ["o:1618"] = "Peacebloom",
@@ -286,7 +286,8 @@ mod tests {
             ("a locale the game does not write", full.replace("enUS", "english")),
             ("retail", full.replace(r#"interface = 16001, build = "1.60.1.71309""#, r#"interface = 120100, build = "12.1.0.69933""#)),
             ("no store", format!("GoldCapDB = {{ {CLIENT} }}")),
-            ("only bad entries", format!(r#"GoldCapDB = {{ {CLIENT}, foreverNames = {{ v = 1, locale = "enUS", names = {{ ["x:1"] = "A" }}, instances = {{ [0] = {{ n = "B", size = 5 }} }} }} }}"#)),
+            ("the addon's item names, another table", full.replace("foreverSourceNames", "foreverNames")),
+            ("only bad entries", format!(r#"GoldCapDB = {{ {CLIENT}, foreverSourceNames = {{ v = 1, locale = "enUS", names = {{ ["x:1"] = "A" }}, instances = {{ [0] = {{ n = "B", size = 5 }} }} }} }}"#)),
         ];
         let (root, file) = install("names-silent", "");
         let logger = crate::logging::Logger::new(&root.join("logs")).unwrap();
@@ -304,7 +305,7 @@ mod tests {
     async fn more_than_a_request_holds_goes_in_several_and_a_missing_route_marks_nothing() {
         let names: String = (1..=MAX_NAMES + 1).map(|i| format!(r#"["c:{i}"] = "Boar {i}","#)).collect();
         let instances: String = (1..=MAX_INSTANCES + 1).map(|i| format!(r#"[{i}] = {{ n = "Dungeon {i}", size = 5 }},"#)).collect();
-        let lua = format!(r#"GoldCapDB = {{ {CLIENT}, foreverNames = {{ v = 1, locale = "deDE", names = {{ {names} }}, instances = {{ {instances} }} }} }}"#);
+        let lua = format!(r#"GoldCapDB = {{ {CLIENT}, foreverSourceNames = {{ v = 1, locale = "deDE", names = {{ {names} }}, instances = {{ {instances} }} }} }}"#);
         let (root, file) = install("names-split", &lua);
         let logger = crate::logging::Logger::new(&root.join("logs")).unwrap();
 

@@ -2,8 +2,9 @@
 //! farm sessions that ended (`past`): when, how long, how much was looted and where. This module
 //! sends them to `POST /v1/forever/farm-sessions`, so the site can show what a farm earns.
 //!
-//! Only after the player agreed in the addon: `GoldCapDB.forever.farmShare` must be `true`, and
-//! anything else leaves the file's farm sessions unread. They go under the random id the addon drew
+//! Only while the addon shares them: `GoldCapDB.forever.farmShare` must be `true`. The addon sets it
+//! once it has told the player in chat, and the player turns it off in the addon's Settings or with
+//! `/gc loot off`; anything but `true` leaves the file's farm sessions unread. They go under the random id the addon drew
 //! for the install (`GoldCapDB.foreverLoot.id`); the character a session belongs to is neither sent
 //! nor written down anywhere. A session still running (`cur`) is never read. Each session is
 //! remembered by a print of what went up, so only new or changed ones go again.
@@ -183,7 +184,7 @@ fn read_store(db: &Table, passport: ClientPassport) -> Option<FarmStore> {
 }
 
 /// The ended farm sessions one SavedVariables file holds, or None: not a WoW: Forever file, sharing
-/// not agreed to in the addon, no install id, or no session.
+/// not on in the addon, no install id, or no session.
 pub fn read_farm(lua_source: &str) -> Result<Option<FarmStore>, String> {
     with_forever_db(lua_source, read_store)
 }
@@ -321,7 +322,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nothing_is_read_or_sent_without_the_players_agreement() {
+    async fn nothing_is_read_or_sent_unless_the_addon_shares() {
         let cases = [
             ("no farmShare", fixture("")),
             ("farmShare false", fixture("farmShare = false,")),

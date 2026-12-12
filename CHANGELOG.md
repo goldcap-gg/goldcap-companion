@@ -7,7 +7,7 @@ data.
 ## 1.33.0 (unreleased)
 
 - WoW: Forever: once paired, the Companion also shares the names of what you looted, so goldcap.gg can name the creatures and herbs in its drop rates. Nothing goes while loot counting is off in the addon.
-- WoW: Forever: if you agree to it in the GoldCap addon, the Companion shares your finished farm sessions (how long, what they gave and where), with no character or realm name. Without your agreement they are never read.
+- WoW: Forever: the Companion also shares your finished farm sessions (how long, what they gave and where), with no character or realm name, so goldcap.gg can show what an hour of farming brings. The addon tells you in chat first; turn it off in its Settings > LOOT or with `/gc loot off`.
 
 ## 1.32.0 (2026-12-10)
 
