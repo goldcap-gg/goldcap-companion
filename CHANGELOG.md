@@ -4,6 +4,10 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.32.1 (2026-12-12)
+
+- On Linux the Companion no longer syncs again every few seconds for as long as it runs. It syncs when the game saves your data and on its usual schedule, as on Windows and Mac.
+
 ## 1.32.0 (2026-12-10)
 
 - Paired with a goldcap.gg account that has Pro, the Companion now shows a PRO badge next to its name, and Settings says it is paired with your Pro account.
