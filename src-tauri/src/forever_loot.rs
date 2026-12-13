@@ -21,7 +21,7 @@ use crate::forever_runs::PurchasePass;
 use crate::savedvars::{opt_exact_int, opt_string, ClientPassport};
 use mlua::{Lua, LuaOptions, StdLib, Table, Value};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The site's cap on this route's body. A body past it would be refused (413) whatever it holds.
@@ -81,7 +81,7 @@ pub struct Generation {
 }
 
 /// Digits only, and few enough of them to stay exact.
-fn number(s: &str) -> Option<u64> {
+pub(crate) fn number(s: &str) -> Option<u64> {
     if s.is_empty() || s.len() > MAX_DIGITS || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -151,7 +151,7 @@ fn read_generation(t: &Table) -> Option<Found> {
 }
 
 /// The 16 lowercase hex digits the addon draws once per install.
-fn is_install_id(id: &str) -> bool {
+pub(crate) fn is_install_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -159,18 +159,27 @@ fn is_install_id(id: &str) -> bool {
 /// `foreverLoot`, a store of another version or without an install id, or no row in any
 /// generation.
 pub fn read_loot(lua_source: &str) -> Result<Option<LootStore>, String> {
+    with_forever_db(lua_source, read_loot_store)
+}
+
+/// Runs `read` on the `GoldCapDB` of a SavedVariables file, loaded with no Lua library at all, and
+/// only when the file says it is WoW: Forever's. An unstamped one is unknown, not Forever.
+pub(crate) fn with_forever_db<T>(lua_source: &str, read: impl FnOnce(&Table, ClientPassport) -> Option<T>) -> Result<Option<T>, String> {
     let lua = Lua::new_with(StdLib::NONE, LuaOptions::default()).map_err(|e| e.to_string())?;
     lua.load(lua_source).exec().map_err(|e| e.to_string())?;
     let Ok(Value::Table(db)) = lua.globals().get::<Value>("GoldCapDB") else { return Ok(None) };
-    // Only a file that says it is WoW: Forever's. An unstamped one is unknown, not Forever.
     let Some(passport) = crate::savedvars::read_client(&db).filter(|p| crate::forever::is_forever_interface(p.interface)) else {
         return Ok(None);
     };
-    let Ok(Value::Table(store)) = db.get::<Value>("foreverLoot") else { return Ok(None) };
+    Ok(read(&db, passport))
+}
+
+fn read_loot_store(db: &Table, passport: ClientPassport) -> Option<LootStore> {
+    let Ok(Value::Table(store)) = db.get::<Value>("foreverLoot") else { return None };
     if opt_exact_int(&store, "v") != Some(1) {
-        return Ok(None);
+        return None;
     }
-    let Some(install_id) = opt_string(&store, "id").filter(|id| is_install_id(id)) else { return Ok(None) };
+    let install_id = install_id(db)?;
     let current = read_generation(&store);
     let prev = match store.get::<Value>("prev") {
         // The same number twice would make the two one generation on the site.
@@ -179,9 +188,15 @@ pub fn read_loot(lua_source: &str) -> Result<Option<LootStore>, String> {
     };
     let generations: Vec<Found> = current.into_iter().chain(prev).collect();
     if generations.iter().all(|g| g.rows.is_empty()) {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(LootStore { passport, install_id, generations }))
+    Some(LootStore { passport, install_id, generations })
+}
+
+/// `GoldCapDB.foreverLoot.id`, the random id the addon drew for this install, when it is one.
+pub(crate) fn install_id(db: &Table) -> Option<String> {
+    let Ok(Value::Table(store)) = db.get::<Value>("foreverLoot") else { return None };
+    opt_string(&store, "id").filter(|id| is_install_id(id))
 }
 
 /// The key a generation is remembered under: a cleared store starts again at gen 1 under a new id.
@@ -189,18 +204,25 @@ fn sent_key(install_id: &str, gen: i64) -> String {
     format!("{install_id}:{gen}")
 }
 
-/// A print of one generation exactly as it goes up. The passport is not in it: a new client build
-/// alone changes nothing the site holds.
-fn generation_print(generation: &Generation) -> String {
+/// A print of one entry exactly as it goes up. The passport is not in it: a new client build alone
+/// changes nothing the site holds.
+pub(crate) fn print<T: Serialize>(entry: &T) -> String {
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(serde_json::to_vec(generation).unwrap_or_default());
+    let digest = Sha256::digest(serde_json::to_vec(entry).unwrap_or_default());
     digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
+/// The `client` of every Forever body.
 #[derive(Serialize)]
-struct PassportBody<'a> {
+pub(crate) struct PassportBody<'a> {
     interface: i64,
     build: &'a str,
+}
+
+impl<'a> PassportBody<'a> {
+    pub(crate) fn of(passport: &'a ClientPassport) -> Self {
+        PassportBody { interface: passport.interface, build: &passport.build }
+    }
 }
 
 #[derive(Serialize)]
@@ -210,7 +232,7 @@ struct UploadBody<'a> {
 }
 
 fn body(passport: &ClientPassport, stores: &[&Generation]) -> Vec<u8> {
-    let body = UploadBody { client: PassportBody { interface: passport.interface, build: &passport.build }, stores };
+    let body = UploadBody { client: PassportBody::of(passport), stores };
     serde_json::to_vec(&body).unwrap_or_default()
 }
 
@@ -238,10 +260,10 @@ pub enum LootOutcome {
     Retry(String),
 }
 
-/// One request to the Forever route under the pairing token and the file's own Forever passport.
-pub async fn upload_loot(client: &reqwest::Client, base: &str, token: &str, passport: &ClientPassport, body: Vec<u8>) -> LootOutcome {
+/// One request to a Forever route under the pairing token and the file's own Forever passport.
+pub async fn post_forever(client: &reqwest::Client, base: &str, route: &str, token: &str, passport: &ClientPassport, body: Vec<u8>) -> LootOutcome {
     let sent = client
-        .post(format!("{base}/v1/forever/loot"))
+        .post(format!("{base}{route}"))
         .bearer_auth(token)
         .header(crate::upload::CLIENT_HEADER, passport.header_value())
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -251,7 +273,7 @@ pub async fn upload_loot(client: &reqwest::Client, base: &str, token: &str, pass
     match sent {
         Err(e) => LootOutcome::Retry(crate::sync::describe_err(&e, crate::sync::CLIENT_TIMEOUT)),
         Ok(res) => match res.status().as_u16() {
-            // 400/413/422: these generations will never be taken as they are, so resending them
+            // 400/413/422: what was sent will never be taken as they are, so resending them
             // every tick helps nobody. Marked sent like a 200; a changed generation goes again.
             200 | 400 | 413 | 422 => LootOutcome::Done,
             404 | 409 => LootOutcome::Refused,
@@ -319,7 +341,7 @@ pub async fn send_loot(
             since: found.since,
             rows: found.rows.clone(),
         };
-        let hash = generation_print(&generation);
+        let hash = print(&generation);
         if sent.get(&key).is_some_and(|s| s.hash == hash) {
             continue;
         }
@@ -338,7 +360,7 @@ pub async fn send_loot(
             logger.error(&format!("forever loot from {}: too big to send ({} bytes)", file.display(), bytes.len()));
             LootOutcome::Done
         } else {
-            upload_loot(client, base, token, &store.passport, bytes).await
+            post_forever(client, base, "/v1/forever/loot", token, &store.passport, bytes).await
         };
         match outcome {
             LootOutcome::Done => {
@@ -362,8 +384,46 @@ pub async fn send_loot(
     PurchasePass::Complete
 }
 
+/// Requests whose entries are remembered by print, sent one after the other: a request's prints
+/// join `sent` once the site took it or refused it for good. One past the site's cap is not sent
+/// and counts as refused for good. Gives the pass and how many entries the site took.
+pub(crate) async fn send_printed(
+    client: &reqwest::Client,
+    base: &str,
+    route: &str,
+    token: &str,
+    passport: &ClientPassport,
+    requests: Vec<(Vec<u8>, Vec<String>)>,
+    sent: &mut BTreeSet<String>,
+    logger: &crate::logging::Logger,
+    label: &str,
+) -> (PurchasePass, usize) {
+    let mut taken = 0usize;
+    for (bytes, prints) in requests {
+        let outcome = if bytes.len() > MAX_BODY_BYTES {
+            logger.error(&format!("{label}: too big to send ({} bytes)", bytes.len()));
+            LootOutcome::Done
+        } else {
+            post_forever(client, base, route, token, passport, bytes).await
+        };
+        match outcome {
+            LootOutcome::Done => {
+                taken += prints.len();
+                sent.extend(prints);
+            }
+            LootOutcome::Refused => break,
+            LootOutcome::Unauthorized => return (PurchasePass::Unauthorized, taken),
+            LootOutcome::Retry(why) => {
+                logger.error(&format!("{label}: will retry ({why})"));
+                return (PurchasePass::Incomplete, taken);
+            }
+        }
+    }
+    (PurchasePass::Complete, taken)
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::forever::tests::{answer, serve_forever, serve_once};
 
@@ -418,7 +478,7 @@ mod tests {
     }
 
     /// `<root>/_forever_/WTF/Account/A/SavedVariables/GoldCap.lua`.
-    fn install(label: &str, lua: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    pub(crate) fn install(label: &str, lua: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let root = std::env::temp_dir().join(format!("goldcap-forever-loot-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let sv = root.join("_forever_").join("WTF").join("Account").join("A").join("SavedVariables");
@@ -428,7 +488,7 @@ mod tests {
         (root, file)
     }
 
-    fn body_of(request: &str) -> serde_json::Value {
+    pub(crate) fn body_of(request: &str) -> serde_json::Value {
         serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap()
     }
 
