@@ -808,10 +808,11 @@ pub fn kept_crowd_store() -> &'static std::sync::Mutex<std::collections::HashMap
 /// One install's prices-back leg: revalidate or fetch `GET {base}/v1/forever/addon-data?market=`, in the
 /// newest form the installed addon reads (`format`; the first is asked for without naming it), keep the
 /// last good body, and hand back the body to write with its summary — or None when
-/// nothing is kept, or what is kept is older than CROWD_MAX_AGE_SECS. A body kept from before the
-/// addon changed forms is never revalidated, only written while the site cannot be reached: an addon
-/// reads the forms before its own, and skips what it does not know of a newer one. Never an error: a
-/// failure is a log line.
+/// nothing is kept, or what is kept is older than CROWD_MAX_AGE_SECS. A body kept in an older form than
+/// the addon now reads is never revalidated, only written while the site cannot be reached: an addon
+/// reads the forms before its own. One kept in a newer form (the player went back to an older addon) is
+/// forgotten: that addon would skip the sales per version and price a piece by all of them together.
+/// Never an error: a failure is a log line.
 #[allow(clippy::too_many_arguments)]
 pub async fn refresh_crowd_at(
     client: &reqwest::Client,
@@ -823,7 +824,11 @@ pub async fn refresh_crowd_at(
     logger: &crate::logging::Logger,
     now: i64,
 ) -> Option<(String, CrowdSummary)> {
-    let previous = store.lock().unwrap_or_else(|p| p.into_inner()).remove(install_key).filter(|k| k.slug == slug);
+    let previous = store
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(install_key)
+        .filter(|k| k.slug == slug && k.format <= format);
     let etag = previous.as_ref().filter(|k| k.format == format).and_then(|k| k.etag.clone());
     let mut request = client
         .get(format!("{base}/v1/forever/addon-data"))
@@ -2313,6 +2318,14 @@ pub(crate) mod tests {
         let (base, seen) = serve_once("HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
         assert_eq!(ask(base, 2).await.as_deref(), Some(second));
         assert!(seen.recv().unwrap().to_ascii_lowercase().contains("if-none-match: w/\"two\""));
+
+        // Back to an older addon: it cannot read the newer form, so none of it is written, and the site is
+        // asked as before the update.
+        assert_eq!(ask("http://127.0.0.1:9".into(), 1).await, None);
+        let (base, seen) = serve_once(answer(first, "W/\"one\""));
+        assert_eq!(ask(base, 1).await.as_deref(), Some(first));
+        let request = seen.recv().unwrap().to_ascii_lowercase();
+        assert!(request.contains("?market=m ") && !request.contains("if-none-match"), "{request}");
     }
 
     const GEAR_BODY: &str = "G:70=95=3,2589=7000=4900=6650,4306=15000=10500=14250";
