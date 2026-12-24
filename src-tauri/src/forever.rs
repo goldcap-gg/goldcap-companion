@@ -764,6 +764,8 @@ pub struct CrowdSummary {
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeptCrowd {
     pub slug: String,
+    /// The form it was asked for in (`addon_folder::data_format`).
+    pub format: u16,
     pub body: String,
     pub etag: Option<String>,
     pub summary: CrowdSummary,
@@ -803,29 +805,42 @@ pub fn kept_crowd_store() -> &'static std::sync::Mutex<std::collections::HashMap
     KEPT.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// One install's prices-back leg: revalidate or fetch `GET {base}/v1/forever/addon-data?market=`,
-/// keep the last good body, and hand back the body to write with its summary — or None when
-/// nothing is kept, or what is kept is older than CROWD_MAX_AGE_SECS. Never an error: a failure
-/// is a log line.
+/// One install's prices-back leg: revalidate or fetch `GET {base}/v1/forever/addon-data?market=`, in the
+/// newest form the installed addon reads (`format`; the first is asked for without naming it), keep the
+/// last good body, and hand back the body to write with its summary — or None when
+/// nothing is kept, or what is kept is older than CROWD_MAX_AGE_SECS. A body kept in an older form than
+/// the addon now reads is never revalidated, only written while the site cannot be reached: an addon
+/// reads the forms before its own. One kept in a newer form (the player went back to an older addon) is
+/// forgotten: that addon would skip the sales per version and price a piece by all of them together.
+/// Never an error: a failure is a log line.
+#[allow(clippy::too_many_arguments)]
 pub async fn refresh_crowd_at(
     client: &reqwest::Client,
     base: &str,
     store: &std::sync::Mutex<std::collections::HashMap<String, KeptCrowd>>,
     install_key: &str,
     slug: &str,
+    format: u16,
     logger: &crate::logging::Logger,
     now: i64,
 ) -> Option<(String, CrowdSummary)> {
-    let previous = store.lock().unwrap_or_else(|p| p.into_inner()).remove(install_key).filter(|k| k.slug == slug);
-    let etag = previous.as_ref().and_then(|k| k.etag.clone());
-    let request = client
+    let previous = store
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(install_key)
+        .filter(|k| k.slug == slug && k.format <= format);
+    let etag = previous.as_ref().filter(|k| k.format == format).and_then(|k| k.etag.clone());
+    let mut request = client
         .get(format!("{base}/v1/forever/addon-data"))
         .query(&[("market", slug)]);
+    if format > crate::addon_folder::FIRST_DATA_FORMAT {
+        request = request.query(&[("format", format)]);
+    }
     let fetched =
         crate::region::fetch_capped(request, std::time::Duration::from_secs(60), etag.as_deref()).await;
     let kept = match fetched {
         Ok(crate::region::Fetched::Fresh { body, etag }) => match summarize_gcf1(&body, slug) {
-            Ok(summary) => Some(KeptCrowd { slug: slug.to_string(), body, etag, summary }),
+            Ok(summary) => Some(KeptCrowd { slug: slug.to_string(), format, body, etag, summary }),
             Err(e) => {
                 logger.error(&format!("forever prices {slug}: {e}"));
                 previous
@@ -1480,7 +1495,10 @@ pub async fn sync_forever_at_root(
         }
         let market = state.installs.get(&key).and_then(|e| e.market.clone());
         let crowd = match &market {
-            Some(slug) => refresh_crowd_at(client, base, store, &key, slug, logger, now).await,
+            Some(slug) => {
+                let format = crate::addon_folder::data_format(&game.dir.join("Interface").join("AddOns").join("GoldCap"));
+                refresh_crowd_at(client, base, store, &key, slug, format, logger, now).await
+            }
             None => None,
         };
         // The Pro gear list goes after everyone's prices and never alone: asked for only while
@@ -2257,19 +2275,57 @@ pub(crate) mod tests {
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nETag: W/\"gcf1-m-1790000100\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         ));
-        let got = refresh_crowd_at(&crate::sync::build_client(), &base, &store, "/wow/_classic_beta_", "m", &logger, 1_790_000_600).await;
+        let got = refresh_crowd_at(&crate::sync::build_client(), &base, &store, "/wow/_classic_beta_", "m", 1, &logger, 1_790_000_600).await;
         assert_eq!(got, Some((body.to_string(), CrowdSummary { items: 1, ts: 1_790_000_000 })));
 
         let (base, seen) = serve_once("HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
-        let again = refresh_crowd_at(&crate::sync::build_client(), &base, &store, "/wow/_classic_beta_", "m", &logger, 1_790_000_900).await;
+        let again = refresh_crowd_at(&crate::sync::build_client(), &base, &store, "/wow/_classic_beta_", "m", 1, &logger, 1_790_000_900).await;
         assert!(again.is_some());
         let request = seen.recv().unwrap().to_ascii_lowercase();
         assert!(request.contains("if-none-match: w/\"gcf1-m-1790000100\""), "{request}");
-        assert!(request.contains("market=m"));
+        assert!(request.contains("market=m "), "the first form is asked for as it always was: {request}");
 
         // Three days on and the site unreachable: the kept body is no longer written.
-        let late = refresh_crowd_at(&crate::sync::build_client(), "http://127.0.0.1:9", &store, "/wow/_classic_beta_", "m", &logger, 1_790_000_000 + CROWD_MAX_AGE_SECS + 1).await;
+        let late = refresh_crowd_at(&crate::sync::build_client(), "http://127.0.0.1:9", &store, "/wow/_classic_beta_", "m", 1, &logger, 1_790_000_000 + CROWD_MAX_AGE_SECS + 1).await;
         assert_eq!(late, None);
+    }
+
+    #[tokio::test]
+    async fn an_addon_that_reads_a_newer_form_is_asked_for_in_it_and_never_loses_its_prices_to_the_change() {
+        let store = std::sync::Mutex::new(std::collections::HashMap::new());
+        let logger = crate::logging::Logger::new(&std::env::temp_dir().join(format!("goldcap-forever-form-log-{}", std::process::id()))).unwrap();
+        let client = crate::sync::build_client();
+        let answer = |body: &str, etag: &str| {
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        };
+        let ask = |base: String, format: u16| {
+            let (client, store, logger) = (&client, &store, &logger);
+            async move { refresh_crowd_at(client, &base, store, "/wow/_forever_", "m", format, logger, 1_790_000_600).await.map(|(body, _)| body) }
+        };
+        let first = "GCF1;m;90;R;Horde;1790000000;I:1=2=2===3=1=0;H:168;V:1=0=1=1=5=5";
+        let second = "GCF1;m;90;R;Horde;1790000000;I:1=2=2===3=1=0;H:168;K:1=0001.5";
+
+        let (base, _seen) = serve_once(answer(first, "W/\"one\""));
+        assert_eq!(ask(base, 1).await.as_deref(), Some(first));
+        // The addon was updated and the site cannot be reached: the new addon reads the old form.
+        assert_eq!(ask("http://127.0.0.1:9".into(), 2).await.as_deref(), Some(first));
+        // Reached: asked for in the new form, with no tag of the old one.
+        let (base, seen) = serve_once(answer(second, "W/\"two\""));
+        assert_eq!(ask(base, 2).await.as_deref(), Some(second));
+        let request = seen.recv().unwrap().to_ascii_lowercase();
+        assert!(request.contains("?market=m&format=2 "), "{request}");
+        assert!(!request.contains("if-none-match"), "{request}");
+        let (base, seen) = serve_once("HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
+        assert_eq!(ask(base, 2).await.as_deref(), Some(second));
+        assert!(seen.recv().unwrap().to_ascii_lowercase().contains("if-none-match: w/\"two\""));
+
+        // Back to an older addon: it cannot read the newer form, so none of it is written, and the site is
+        // asked as before the update.
+        assert_eq!(ask("http://127.0.0.1:9".into(), 1).await, None);
+        let (base, seen) = serve_once(answer(first, "W/\"one\""));
+        assert_eq!(ask(base, 1).await.as_deref(), Some(first));
+        let request = seen.recv().unwrap().to_ascii_lowercase();
+        assert!(request.contains("?market=m ") && !request.contains("if-none-match"), "{request}");
     }
 
     const GEAR_BODY: &str = "G:70=95=3,2589=7000=4900=6650,4306=15000=10500=14250";
@@ -3228,6 +3284,20 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_tick_asks_in_the_form_the_installed_addon_reads() {
+        let m = Market::new("crowd-form", &horde_fold(1_790_464_249, "Horde"), "tok");
+        let addon = m.root.join("_classic_beta_").join("Interface").join("AddOns").join("GoldCap");
+        std::fs::create_dir_all(&addon).unwrap();
+        let toc = |line: &str| std::fs::write(addon.join("GoldCap_Camelot.toc"), format!("## Interface: 16001\n{line}## Title: GoldCap\n")).unwrap();
+        let routes = || vec![(SCAN, scan_accepted()), (CROWD, crowd_found("us-x-horde"))];
+        for (line, asked) in [("", "?market=us-x-horde "), ("## X-GoldCap-Data: 2\n", "?market=us-x-horde&format=2 ")] {
+            toc(line);
+            let (_, seen) = m.tick(routes()).await;
+            assert!(seen.iter().any(|l| l.starts_with(&format!("GET /v1/forever/addon-data{asked}"))), "{line:?}: {seen:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_gear_list_goes_only_while_the_whole_string_stays_within_the_addons_limit() {
         // Exactly at the limit: written with the list.
         let at = crowd_of_length("us-x-horde", FOREVER_STRING_MAX_BYTES - 1 - GEAR_BODY.len());
@@ -3427,7 +3497,7 @@ pub(crate) mod tests {
         let logger = crate::logging::Logger::new(&std::env::temp_dir().join("goldcap-e2e-log")).unwrap();
         let store = std::sync::Mutex::new(std::collections::HashMap::new());
         // The stand aggregates on `pnpm --filter @wowa/api forever:aggregate`; run it first.
-        let crowd = refresh_crowd_at(&crate::sync::build_client(), &base, &store, "e2e", &market, &logger, crate::luafile::now_unix()).await;
+        let crowd = refresh_crowd_at(&crate::sync::build_client(), &base, &store, "e2e", &market, 1, &logger, crate::luafile::now_unix()).await;
         let (body, summary) = crowd.expect("GCF1 back from the stand: did you run forever:aggregate?");
         assert!(body.starts_with("GCF1;us-beta-classic-beta-pve-2-horde;90;Classic Beta PvE 2;Horde;"));
         assert!(summary.items > 1000);

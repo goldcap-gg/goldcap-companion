@@ -4,6 +4,10 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.34.0 (2026-12-24)
+
+- WoW: Forever: on busy auction houses the addon's prices had almost outgrown what it can read, and the week chart was the first thing to be left out. With the matching addon release (0.66.0) the same prices take a third less space, so everything fits. Older addons keep getting them as before.
+
 ## 1.33.0 (2026-12-13)
 
 - WoW: Forever: once paired, the Companion also shares the names of what you looted, so goldcap.gg can name the creatures in its drop rates. Nothing goes while loot counting is off in the addon.

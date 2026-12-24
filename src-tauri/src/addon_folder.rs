@@ -25,16 +25,33 @@ pub fn write_marker(dir: &Path, version: &Version, now: i64) -> io::Result<()> {
     crate::luafile::write_atomic(&dir.join(MARKER_NAME), &json)
 }
 
+/// What `read` makes of the first `## <field>:` line of `text` it can read.
+fn toc_field<T>(text: &str, field: &str, read: impl Fn(&str) -> Option<T>) -> Option<T> {
+    text.lines().find_map(|line| {
+        let rest = line.trim_start().strip_prefix("##")?;
+        read(rest.trim_start().strip_prefix(field)?.strip_prefix(':')?)
+    })
+}
+
 /// The `## Version:` of the retail TOC, else of the Forever one.
 pub fn toc_version(addon_dir: &Path) -> Option<Version> {
     TOC_NAMES.iter().find_map(|name| {
         let text = std::fs::read_to_string(addon_dir.join(name)).ok()?;
-        text.lines().find_map(|line| {
-            let rest = line.trim_start().strip_prefix("##")?;
-            let value = rest.trim_start().strip_prefix("Version:")?;
-            Version::parse(value)
-        })
+        toc_field(&text, "Version", Version::parse)
     })
+}
+
+/// The form of the site's Forever prices every addon reads.
+pub const FIRST_DATA_FORMAT: u16 = 1;
+
+/// The newest form of the site's Forever prices the addon in `addon_dir` reads, as its Forever TOC
+/// says it (`## X-GoldCap-Data: 2`). The first for an addon from before the line, or none there.
+pub fn data_format(addon_dir: &Path) -> u16 {
+    std::fs::read_to_string(addon_dir.join("GoldCap_Camelot.toc"))
+        .ok()
+        .and_then(|text| toc_field(&text, "X-GoldCap-Data", |v| v.trim().parse().ok()))
+        .filter(|format| (FIRST_DATA_FORMAT..=999).contains(format))
+        .unwrap_or(FIRST_DATA_FORMAT)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,5 +253,29 @@ mod tests {
         assert_eq!(toc_version(t.path()), Some(v(0, 22, 0)));
         toc(t.path(), "GoldCap.toc", "addon-v0.21.0");
         assert_eq!(toc_version(t.path()), Some(v(0, 21, 0)));
+    }
+
+    #[test]
+    fn data_format_is_what_the_forever_toc_says_and_the_first_without_it() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(data_format(t.path()), 1, "no addon");
+        toc(t.path(), "GoldCap_Camelot.toc", "@project-version@");
+        assert_eq!(data_format(t.path()), 1, "an addon from before the line");
+        fs::write(t.path().join("GoldCap.toc"), "## X-GoldCap-Data: 2\n").unwrap();
+        assert_eq!(data_format(t.path()), 1, "retail's TOC says nothing of Forever");
+        for (line, format) in [
+            ("## X-GoldCap-Data: 2", 2),
+            ("##X-GoldCap-Data:3", 3),
+            ("## X-GoldCap-Data: 2\r", 2),
+            ("## X-GoldCap-Data: 0", 1),
+            ("## X-GoldCap-Data: 1000", 1),
+            ("## X-GoldCap-Data: 99999999", 1),
+            ("## X-GoldCap-Data: two", 1),
+            ("## X-GoldCap-Data:", 1),
+            ("# X-GoldCap-Data: 2", 1),
+        ] {
+            fs::write(t.path().join("GoldCap_Camelot.toc"), format!("## Interface: 16001\n{line}\n## Title: GoldCap\n")).unwrap();
+            assert_eq!(data_format(t.path()), format, "{line:?}");
+        }
     }
 }
