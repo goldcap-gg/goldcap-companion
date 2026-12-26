@@ -2050,12 +2050,13 @@ pub(crate) mod tests {
         assert!(state.installs.values().next().unwrap().unauthorized);
         let lua = std::fs::read_to_string(root.join("_classic_beta_/Interface/AddOns/GoldCap_AppData/AppData.lua")).unwrap();
         assert!(!lua.contains("foreverUpload"), "{lua}");
+        assert!(!lua.contains("foreverBlackwaterUpload"), "{lua}");
 
         let (base, _seen) = serve_once(answer("200 OK", r#"{"status":"accepted","market":"m","items":1974,"dropped":0}"#));
         let state = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &state_path, &store, 2).await;
         assert!(!state.installs.values().next().unwrap().unauthorized);
         let lua = std::fs::read_to_string(root.join("_classic_beta_/Interface/AddOns/GoldCap_AppData/AppData.lua")).unwrap();
-        assert!(lua.contains("foreverUpload = true"), "{lua}");
+        assert!(lua.contains("foreverUpload = true, foreverBlackwaterUpload = true"), "{lua}");
 
         std::fs::remove_dir_all(&root).ok();
     }
@@ -2645,7 +2646,7 @@ pub(crate) mod tests {
         // The Forever install got its own AppData; retail's folder got nothing.
         let forever_dir = root.join("_classic_beta_/Interface/AddOns/GoldCap_AppData");
         assert!(forever_dir.join(crate::luafile::FOREVER_TOC_FILE_NAME).is_file());
-        assert!(std::fs::read_to_string(forever_dir.join(crate::luafile::LUA_FILE_NAME)).unwrap().contains("foreverUpload = true"));
+        assert!(std::fs::read_to_string(forever_dir.join(crate::luafile::LUA_FILE_NAME)).unwrap().contains("foreverUpload = true, foreverBlackwaterUpload = true"));
         assert!(!root.join("_retail_/Interface/AddOns/GoldCap_AppData").exists());
         // The same fold on the next tick is not sent again (no server is listening now).
         let again = sync_forever_at(&crate::sync::build_client(), "http://127.0.0.1:9", &config, &logger, &state_path, &store, 1_790_464_900).await;
@@ -2804,7 +2805,7 @@ pub(crate) mod tests {
         assert_eq!(state.games[0].state.impact.as_ref(), Some(&want), "the Status screen reads it off the game row");
         assert_eq!(
             std::fs::read_to_string(&lua_path).unwrap(),
-            "GoldCap_AppData = { foreverUpload = true, foreverImpact = { { at = 1790464249, updated = 412, onlyYours = 38, realm = 'Classic Beta PvE 2', faction = 'Horde' } }, writtenAt = 1790464500 }\n"
+            "GoldCap_AppData = { foreverUpload = true, foreverBlackwaterUpload = true, foreverImpact = { { at = 1790464249, updated = 412, onlyYours = 38, realm = 'Classic Beta PvE 2', faction = 'Horde' } }, writtenAt = 1790464500 }\n"
         );
         // It is kept on disk: a restart still has it.
         assert_eq!(ForeverState::load_from(&state_path).impacts.get(&file_key), Some(&want));
@@ -2819,8 +2820,8 @@ pub(crate) mod tests {
         assert_eq!(state.installs.values().next().unwrap().impact, None);
         assert_eq!(
             std::fs::read_to_string(&lua_path).unwrap(),
-            "GoldCap_AppData = { foreverUpload = true, writtenAt = 1790464800 }\n",
-            "no numbers, no key: the bytes 1.15.0 wrote"
+            "GoldCap_AppData = { foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = 1790464800 }\n",
+            "no numbers, no key"
         );
         std::fs::remove_dir_all(&root).ok();
     }
@@ -3164,6 +3165,7 @@ pub(crate) mod tests {
         let lua = m.app_data();
         assert!(lua.contains(&format!("foreverString = '{}'", crowd_body("us-x-horde"))), "{lua}");
         assert!(!lua.contains("foreverUpload"), "unpaired: the addon must not promise sharing: {lua}");
+        assert!(!lua.contains("foreverBlackwaterUpload"), "unpaired: the addon must not promise sharing: {lua}");
 
         // The next tick, and the next app start: the same fold is not asked about again.
         let (_, seen) = m.tick(vec![(CROWD, crowd_found("us-x-horde"))]).await;
@@ -3366,6 +3368,7 @@ pub(crate) mod tests {
         assert!(state.installs[&m.install_key()].unauthorized);
         assert!(state.blackwater_sent.is_empty());
         assert!(!m.app_data().contains("foreverUpload"), "{}", m.app_data());
+        assert!(!m.app_data().contains("foreverBlackwaterUpload"), "{}", m.app_data());
         let (_, seen) = m.tick(vec![(BLACKWATER, blackwater_accepted())]).await;
         assert_eq!(blackwater_posts(&seen), 0, "the same token stays refused: {seen:?}");
 
@@ -3494,8 +3497,8 @@ pub(crate) mod tests {
     /// `AppData.lua` of a paired install with `forever` as its `foreverString`, or none.
     fn paired_app_data(forever: Option<&str>, now: i64) -> String {
         match forever {
-            Some(s) => format!("GoldCap_AppData = {{ foreverString = '{s}', foreverUpload = true, writtenAt = {now} }}\n"),
-            None => format!("GoldCap_AppData = {{ foreverUpload = true, writtenAt = {now} }}\n"),
+            Some(s) => format!("GoldCap_AppData = {{ foreverString = '{s}', foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = {now} }}\n"),
+            None => format!("GoldCap_AppData = {{ foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = {now} }}\n"),
         }
     }
     fn gear_asked(seen: &[String]) -> Vec<&String> {
@@ -3751,7 +3754,7 @@ pub(crate) mod tests {
         let entry = &state.installs[&m.install_key()];
         assert!(!entry.unauthorized);
         assert_eq!(entry.refused_token, None);
-        assert!(m.app_data().contains("foreverUpload = true"), "{}", m.app_data());
+        assert!(m.app_data().contains("foreverUpload = true, foreverBlackwaterUpload = true"), "{}", m.app_data());
         assert!(!serde_json::to_string(&state).unwrap().contains("\"new\""), "the token itself is never written");
     }
 
