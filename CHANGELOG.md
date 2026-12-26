@@ -9,6 +9,7 @@ data.
 - The window now shows your own auction house, in WoW: Forever and Retail: what sold, what came back and what was undercut while you were away, your week in gold and the lots you have up, with buttons to your Ledger, My auctions and the pages that go with them. It needs a paired account.
 - With Pro it also names what sold, for how much and on which character, and shows the week's profit.
 - It says when your free Pro is about to end, when a payment did not go through, and when an order on goldcap.gg was left half way.
+- WoW: Forever: scan at a Blackwater auctioneer and, after your /reload, other players get those prices on their BLACKWATER board, with the matching addon release. Your goldcap.gg account needs Battle.net linked for that, and the /reload has to come soon after the scan: old prices are not shared.
 
 ## 1.34.0 (2026-12-24)
 
