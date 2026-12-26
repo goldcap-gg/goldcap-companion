@@ -4,6 +4,10 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.35.0 (unreleased)
+
+- WoW: Forever: scan at a Blackwater auctioneer and, after your /reload, other players get those prices on their BLACKWATER board, with the matching addon release.
+
 ## 1.34.0 (2026-12-24)
 
 - WoW: Forever: on busy auction houses the addon's prices had almost outgrown what it can read, and the week chart was the first thing to be left out. With the matching addon release (0.66.0) the same prices take a third less space, so everything fits. Older addons keep getting them as before.

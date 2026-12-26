@@ -41,6 +41,7 @@ The complete list. Every address is ours, and nothing else is contacted.
 | `GET api.goldcap.gg/v1/addon/forever-market` | WoW: Forever only, while no scan of yours has gone up: which auction house your newest scan is from (region, server number, realm and faction from that scan, nothing else), so every player's prices come back without pairing |
 | `GET api.goldcap.gg/v1/forever/addon-data` | WoW: Forever only: every player's prices for your auction house |
 | `POST /v1/forever/scans` | WoW: Forever only: your auction house scan (realm, faction, game build and the price of each item, no names) |
+| `POST /v1/forever/blackwater-scans` | WoW: Forever only: your scan of Blackwater, the neutral auction house (the same as above: region, realm, faction, game build and the price of each item, no names), so every player's BLACKWATER board has fresher prices |
 | `POST /v1/forever/run-purchases` | WoW: Forever only: what you bought in the addon's BUY tab from a list made on goldcap.gg (item, amount, price, time, character), so the list on the site shows what is done |
 | `POST /v1/forever/ledger/upload` | WoW: Forever only: your trades and gold readings, for the ledger on goldcap.gg |
 | `POST /v1/forever/sources` | WoW: Forever only: the trainers and merchants you opened (npc id, name, zone, your game language, and what they teach or sell with prices); nothing about your character |
