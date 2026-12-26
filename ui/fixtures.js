@@ -721,11 +721,11 @@ for (const f of Object.values(FIXTURES)) f.status.addons ??= [];
 // ---- what goldcap.gg says about the account: the way back into the game, the week, the plan ----
 
 const LINKS = {
-  ledger: ["Ledger", "ability_racial_packhobgoblin", "What every sale and purchase made you"],
-  auctions: ["My auctions", "inv_hammer_05", "Every lot you have up, on all characters"],
+  ledger: ["Ledger", "ability_racial_packhobgoblin", "Your sales and purchases"],
+  auctions: ["My auctions", "inv_hammer_05", "Your lots on all characters"],
   strategies: ["Strategies", "inv_misc_coinbag_special", "Ways to make gold, with measured results"],
   groups: ["Groups", "inv_crate_04", "Your groups and what they earn"],
-  farm: ["Farm", "inv_sword_19", "What every zone pays an hour"],
+  farm: ["Farm", "inv_sword_19", "What an hour pays, zone by zone"],
   alerts: ["Alerts", "inv_misc_bell_01", "A message when a price is where you want it"],
 };
 function links(game, names) {
