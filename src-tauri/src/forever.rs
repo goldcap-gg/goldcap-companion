@@ -197,7 +197,21 @@ pub enum ParsedFold {
     Upload(Box<ForeverUpload>),
 }
 
-/// The Forever upload one SavedVariables file holds, as a `ParsedFold`. A non-Forever interface
+/// Both scans one SavedVariables file holds, read in one Lua run: the player's own auction house
+/// (`foreverScan.fold`) and Blackwater, the neutral one (`foreverScan.blackwater`).
+pub fn parse_scans(source: &str) -> Result<(ParsedFold, ParsedFold), String> {
+    let lua = Lua::new_with(StdLib::NONE, LuaOptions::default()).map_err(|e| e.to_string())?;
+    lua.load(source).exec().map_err(|e| e.to_string())?;
+    Ok((parse_scan(&lua, "fold"), parse_scan(&lua, "blackwater")))
+}
+
+/// The home scan alone: the specs' shorthand.
+#[cfg(test)]
+pub fn parse_forever_fold(source: &str) -> Result<ParsedFold, String> {
+    parse_scans(source).map(|(home, _)| home)
+}
+
+/// The upload `foreverScan[slot]` of a loaded file holds, as a `ParsedFold`. A non-Forever interface
 /// is another game's file, never a skip. A courier: the items go as the addon wrote them, and
 /// the site checks their grammar; a `ruleset` with a control character is dropped alone rather
 /// than take the whole fold down with it, exactly as `faction` already is.
@@ -205,20 +219,18 @@ pub enum ParsedFold {
 /// A fold with no realm goes up only with its `server`, which goldcap.gg files under the realm it
 /// learned for it; with neither it is skipped, never filed under a guessed realm: a region has
 /// several Forever realms, and the Companion keeps none the player picked.
-pub fn parse_forever_fold(source: &str) -> Result<ParsedFold, String> {
+fn parse_scan(lua: &Lua, slot: &str) -> ParsedFold {
     use crate::savedvars::{flag, opt_int, opt_string};
-    let lua = Lua::new_with(StdLib::NONE, LuaOptions::default()).map_err(|e| e.to_string())?;
-    lua.load(source).exec().map_err(|e| e.to_string())?;
-    let Ok(Value::Table(db)) = lua.globals().get::<Value>("GoldCapDB") else { return Ok(ParsedFold::Absent) };
-    let Ok(Value::Table(c)) = db.get::<Value>("client") else { return Ok(ParsedFold::Absent) };
+    let Ok(Value::Table(db)) = lua.globals().get::<Value>("GoldCapDB") else { return ParsedFold::Absent };
+    let Ok(Value::Table(c)) = db.get::<Value>("client") else { return ParsedFold::Absent };
     let Some(interface) = opt_int(&c, "interface").filter(|i| is_forever_interface(*i)) else {
-        return Ok(ParsedFold::Absent);
+        return ParsedFold::Absent;
     };
-    let Ok(Value::Table(scan)) = db.get::<Value>("foreverScan") else { return Ok(ParsedFold::Absent) };
-    let Ok(Value::Table(f)) = scan.get::<Value>("fold") else { return Ok(ParsedFold::Absent) };
+    let Ok(Value::Table(scan)) = db.get::<Value>("foreverScan") else { return ParsedFold::Absent };
+    let Ok(Value::Table(f)) = scan.get::<Value>(slot) else { return ParsedFold::Absent };
 
     let at = opt_int(&f, "at");
-    let skip = |why| Ok(ParsedFold::Skipped { at: at.unwrap_or(0), why });
+    let skip = |why| ParsedFold::Skipped { at: at.unwrap_or(0), why };
     let build = opt_string(&c, "build").map(|b| b.trim().to_string()).filter(|b| crate::savedvars::is_valid_passport_build(b));
     let (Some(build), Some(region_id)) = (build, opt_int(&c, "regionId").filter(|r| (1..=999).contains(r))) else {
         return skip(FoldSkip::Client);
@@ -260,7 +272,7 @@ pub fn parse_forever_fold(source: &str) -> Result<ParsedFold, String> {
     if let Some(why) = why {
         return skip(why);
     }
-    Ok(ParsedFold::Upload(Box::new(ForeverUpload {
+    ParsedFold::Upload(Box::new(ForeverUpload {
         client: ForeverClient { interface, build, region_id },
         fold: ForeverFold {
             v,
@@ -280,7 +292,7 @@ pub fn parse_forever_fold(source: &str) -> Result<ParsedFold, String> {
             interface: fold_interface,
             items,
         },
-    })))
+    }))
 }
 
 /// `parse_forever_fold`, as just the upload: the specs' shorthand.
@@ -1066,7 +1078,7 @@ pub async fn sync_forever_at(
     }
 }
 
-type ParsedCache = std::collections::HashMap<String, (i64, u64, ParsedFold)>;
+type ParsedCache = std::collections::HashMap<String, (i64, u64, (ParsedFold, ParsedFold))>;
 
 /// (SavedVariables path → (mtime, byte length, the parse result)), for the life of the
 /// process. Shared by every install: paths are absolute, so two installs never collide.
@@ -1086,12 +1098,12 @@ pub(crate) fn file_stamp(path: &Path) -> Option<(i64, u64)> {
     Some((mtime, meta.len()))
 }
 
-/// `parse_forever_fold`, cached by the file's (mtime, length): a tick where nothing on disk
+/// `parse_scans`, cached by the file's (mtime, length): a tick where nothing on disk
 /// changed since the fold was last looked at parses nothing at all — no read, no Lua interpreter
 /// (fix round 1 M2). A file that cannot be stat'd or read right now is never cached, so the next
 /// tick retries it; a file that parses to "no valid fold" (an unknown shape) IS cached as such,
 /// so a genuinely bad file is not re-parsed every tick either.
-fn parse_forever_fold_cached(file: &Path, logger: &crate::logging::Logger) -> Option<ParsedFold> {
+fn parse_forever_fold_cached(file: &Path, logger: &crate::logging::Logger) -> Option<(ParsedFold, ParsedFold)> {
     let stamp = file_stamp(file)?;
     let file_key = file.to_string_lossy().into_owned();
     let cached = parsed_cache()
@@ -1104,7 +1116,7 @@ fn parse_forever_fold_cached(file: &Path, logger: &crate::logging::Logger) -> Op
         return cached;
     }
     let src = std::fs::read_to_string(file).ok()?;
-    let parsed = match parse_forever_fold(&src) {
+    let parsed = match parse_scans(&src) {
         Ok(v) => v,
         Err(e) => {
             logger.error(&format!("{}: not readable yet ({e})", file.display()));
@@ -1169,7 +1181,7 @@ pub async fn sync_forever_at_root(
         let mut newest_key: Option<(i64, MarketKey)> = None;
         for file in &game.saved_vars {
             let file_key = file.to_string_lossy().into_owned();
-            let up = match parse_forever_fold_cached(file, logger) {
+            let up = match parse_forever_fold_cached(file, logger).map(|(home, _)| home) {
                 Some(ParsedFold::Upload(up)) => {
                     state.skips.remove(&file_key);
                     up
@@ -2117,6 +2129,60 @@ pub(crate) mod tests {
         assert_eq!(parse_forever_fold(no_fold).unwrap(), ParsedFold::Absent);
         let retail = fold_file(r#"interface = 120100, build = "12.1.0.69933", regionId = 3"#, r#"v = 2, at = 1, realm = """#);
         assert_eq!(parse_forever_fold(&retail).unwrap(), ParsedFold::Absent);
+    }
+
+    fn both_file(fold: &str, blackwater: &str) -> String {
+        format!(r#"GoldCapDB = {{ client = {{ {CLIENT} }}, foreverScan = {{ fold = {{ {fold} }}, blackwater = {{ {blackwater} }} }} }}"#)
+    }
+    fn blackwater_scan(at: i64) -> String {
+        good_fold(at).replace("replicate", "browse").replace(ITEM, r#"items = { [2589] = "70,12,,b;", [2592] = "150,3,,b;" }"#)
+    }
+
+    #[test]
+    fn a_save_with_both_scans_gives_both_each_its_own() {
+        let now = crate::luafile::now_unix();
+        let (ParsedFold::Upload(home), ParsedFold::Upload(blackwater)) = parse_scans(&both_file(&good_fold(now - 60), &blackwater_scan(now))).unwrap() else { panic!() };
+        assert_eq!((home.fold.at, blackwater.fold.at), (now - 60, now));
+        assert_eq!(home.fold.items.keys().collect::<Vec<_>>(), vec!["1"]);
+        assert_eq!(blackwater.fold.items.keys().collect::<Vec<_>>(), vec!["2589", "2592"]);
+        assert_eq!(blackwater.fold.items["2589"], "70,12,,b;");
+        assert_eq!((blackwater.fold.source.as_str(), &blackwater.client), ("browse", &home.client));
+    }
+
+    #[test]
+    fn an_older_addons_save_has_no_blackwater_scan_and_the_same_home_one() {
+        let good = good_fold(crate::luafile::now_unix());
+        let (home, blackwater) = parse_scans(&fold_file(CLIENT, &good)).unwrap();
+        assert_eq!(blackwater, ParsedFold::Absent);
+        assert_eq!(home, parse_scans(&both_file(&good, &blackwater_scan(1))).unwrap().0);
+        assert!(matches!(home, ParsedFold::Upload(_)));
+    }
+
+    #[test]
+    fn a_damaged_blackwater_scan_leaves_the_home_one_whole() {
+        let now = crate::luafile::now_unix();
+        let good = good_fold(now - 60);
+        let (home, blackwater) = parse_scans(&both_file(&good, &blackwater_scan(now).replace("v = 2, ", ""))).unwrap();
+        assert_eq!(blackwater, ParsedFold::Skipped { at: now, why: FoldSkip::Missing("v") });
+        assert_eq!(home, parse_forever_fold(&fold_file(CLIENT, &good)).unwrap());
+    }
+
+    #[test]
+    fn both_scans_of_a_file_are_kept_together_until_it_changes() {
+        let now = crate::luafile::now_unix();
+        let m = Market::new("both-cached", &both_file(&good_fold(now - 60), &blackwater_scan(now)), "");
+        let ats = || match parse_forever_fold_cached(&m.file, &m.logger) {
+            Some((ParsedFold::Upload(home), ParsedFold::Upload(blackwater))) => (home.fold.at, blackwater.fold.at),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(ats(), (now - 60, now));
+        // The same time and length: the file is not read again, whatever is in it.
+        let saved = std::fs::metadata(&m.file).unwrap().modified().unwrap();
+        std::fs::write(&m.file, both_file(&good_fold(now - 50), &blackwater_scan(now - 1))).unwrap();
+        std::fs::File::options().write(true).open(&m.file).unwrap().set_modified(saved).unwrap();
+        assert_eq!(ats(), (now - 60, now));
+        m.rewrite(&both_file(&good_fold(now - 50), &blackwater_scan(now - 1)));
+        assert_eq!(ats(), (now - 50, now - 1));
     }
 
     #[test]
