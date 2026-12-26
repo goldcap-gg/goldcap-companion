@@ -6,7 +6,7 @@ data.
 
 ## 1.35.0 (unreleased)
 
-- WoW: Forever: scan at a Blackwater auctioneer and, after your /reload, other players get those prices on their BLACKWATER board, with the matching addon release.
+- WoW: Forever: scan at a Blackwater auctioneer and, after your /reload, other players get those prices on their BLACKWATER board, with the matching addon release. Your goldcap.gg account needs Battle.net linked for that, and the /reload has to come soon after the scan: old prices are not shared.
 
 ## 1.34.0 (2026-12-24)
 

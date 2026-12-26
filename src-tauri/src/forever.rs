@@ -433,9 +433,9 @@ pub async fn upload_fold(client: &reqwest::Client, base: &str, token: &str, up: 
 pub enum BlackwaterOutcome {
     /// The site has had its say, in its own words for the log: this scan is never sent again.
     Done(String),
-    /// The token itself was refused (401).
-    Unauthorized,
-    /// Nothing decided: the next tick sends it again.
+    /// Nothing decided: the next tick sends it again. A 401 too, and it never unpairs the install: a
+    /// site from before this route (a rollback) answers one to every path it does not know. The home
+    /// scan and the other uploads show a token that is really refused.
     Retry(String),
 }
 
@@ -449,10 +449,7 @@ pub async fn upload_blackwater(client: &reqwest::Client, base: &str, token: &str
     match (code, body["status"].as_str()) {
         (200 | 422, Some(status)) => BlackwaterOutcome::Done(format!("{status} {}", body["reason"].as_str().unwrap_or("")).trim_end().into()),
         (200, None) => BlackwaterOutcome::Retry("200 without a status".into()),
-        // A site from before the route.
-        (404, _) => BlackwaterOutcome::Done("404".into()),
-        (400 | 409 | 413 | 422, _) => BlackwaterOutcome::Done(format!("{code} {}", body["error"].as_str().unwrap_or("")).trim_end().into()),
-        (401, _) => BlackwaterOutcome::Unauthorized,
+        (400 | 404 | 409 | 413 | 422, _) => BlackwaterOutcome::Done(format!("{code} {}", body["error"].as_str().unwrap_or("")).trim_end().into()),
         _ => BlackwaterOutcome::Retry(format!("status {code}")),
     }
 }
@@ -1346,11 +1343,6 @@ pub async fn sync_forever_at_root(
                     BlackwaterOutcome::Done(answer) => {
                         logger.info(&format!("blackwater scan from {}: {answer} ({} items)", game.folder, up.fold.items.len()));
                         state.blackwater_sent.insert(file_key, up.fold.at);
-                    }
-                    BlackwaterOutcome::Unauthorized => {
-                        logger.error(&format!("blackwater scan from {}: token refused (401)", game.folder));
-                        refuse(state.installs.entry(key.clone()).or_default(), &print);
-                        break;
                     }
                     BlackwaterOutcome::Retry(why) => logger.error(&format!("blackwater scan from {}: will retry ({why})", game.folder)),
                 }
@@ -3305,10 +3297,10 @@ pub(crate) mod tests {
             ("422 Unprocessable Entity", r#"{"status":"rejected","reason":"stale"}"#, done("rejected stale")),
             ("422 Unprocessable Entity", "<html>", done("422")),
             ("400 Bad Request", r#"{"error":"bad_request"}"#, done("400 bad_request")),
-            ("404 Not Found", r#"{"error":"not_found"}"#, done("404")),
+            ("404 Not Found", r#"{"error":"not_found"}"#, done("404 not_found")),
             ("409 Conflict", r#"{"error":"wrong_game"}"#, done("409 wrong_game")),
             ("413 Payload Too Large", "<html>", done("413")),
-            ("401 Unauthorized", r#"{"error":"unauthorized"}"#, BlackwaterOutcome::Unauthorized),
+            ("401 Unauthorized", r#"{"error":"unauthorized"}"#, retry("status 401")),
             ("200 OK", r#"{"ok":true}"#, retry("200 without a status")),
             ("429 Too Many Requests", r#"{"error":"rate_limited"}"#, retry("status 429")),
             ("500 Internal Server Error", "{}", retry("status 500")),
@@ -3362,18 +3354,28 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_token_marks_the_install_and_the_blackwater_scan_goes_after_pairing_again() {
-        let mut m = Market::new("blackwater-401", &save_with_both(HOME_AT + 60), "old");
-        let (state, _) = m.tick(vec![(SCAN, scan_accepted()), (BLACKWATER, answer("401 Unauthorized", "{}"))]).await;
-        assert!(state.installs[&m.install_key()].unauthorized);
+    async fn a_401_to_a_blackwater_scan_never_unpairs_the_install_and_the_scan_goes_again() {
+        let m = Market::new("blackwater-older-site", &save_with_both(HOME_AT + 60), "tok");
+        let unknown_path = answer("401 Unauthorized", r#"{"error":"unauthorized"}"#);
+        let (state, _) = m.tick(vec![(SCAN, scan_accepted()), (BLACKWATER, unknown_path)]).await;
+        assert!(!state.installs[&m.install_key()].unauthorized, "a site from before the route answers so");
         assert!(state.blackwater_sent.is_empty());
+        assert!(m.app_data().contains("foreverUpload = true, foreverBlackwaterUpload = true"), "{}", m.app_data());
+        let (state, seen) = m.tick(vec![(BLACKWATER, blackwater_accepted())]).await;
+        assert_eq!((blackwater_posts(&seen), state.blackwater_sent.len()), (1, 1), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_holds_the_blackwater_scan_until_the_install_is_paired_again() {
+        let mut m = Market::new("blackwater-refused", &save_with_both(HOME_AT + 60), "old");
+        let (state, seen) = m.tick(vec![(SCAN, answer("401 Unauthorized", "{}")), (BLACKWATER, blackwater_accepted())]).await;
+        assert!(state.installs[&m.install_key()].unauthorized);
+        assert_eq!((blackwater_posts(&seen), state.blackwater_sent.len()), (0, 0), "{seen:?}");
         assert!(!m.app_data().contains("foreverUpload"), "{}", m.app_data());
         assert!(!m.app_data().contains("foreverBlackwaterUpload"), "{}", m.app_data());
-        let (_, seen) = m.tick(vec![(BLACKWATER, blackwater_accepted())]).await;
-        assert_eq!(blackwater_posts(&seen), 0, "the same token stays refused: {seen:?}");
 
         m.config.companion_token = "new".into();
-        let (state, seen) = m.tick(vec![(BLACKWATER, blackwater_accepted())]).await;
+        let (state, seen) = m.tick(vec![(SCAN, scan_accepted()), (BLACKWATER, blackwater_accepted())]).await;
         assert_eq!((blackwater_posts(&seen), state.blackwater_sent.len()), (1, 1), "{seen:?}");
     }
 
