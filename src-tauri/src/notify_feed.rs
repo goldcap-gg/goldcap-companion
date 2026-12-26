@@ -25,8 +25,8 @@ const POLL_EVERY: Duration = Duration::from_secs(60);
 const MAX_PRIME_PAGES: usize = 40;
 /// The site reads `since` as at most 15 digits.
 const MAX_SINCE: u64 = 999_999_999_999_999;
-/// Only a page of the site opens from a click (Windows; the other systems report no click).
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Only a page of the site opens, from a click on a notification (Windows; the other systems
+/// report no click) or on a link of the window's own numbers (home.rs).
 const SITE: &str = "https://goldcap.gg/";
 
 /// One notification as the site sends it (`companionNotificationSchema`).
@@ -216,8 +216,7 @@ pub fn sound_for(silent: bool) -> Option<&'static str> {
 }
 
 /// Opens only a page of the site.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn opens(url: &str) -> bool {
+pub(crate) fn opens(url: &str) -> bool {
     url.starts_with(SITE)
 }
 

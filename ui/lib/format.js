@@ -272,11 +272,10 @@ function pieces(n) {
 
 // The Blue and purple gear line, from the install's `gear` (forever.rs's GearStatus):
 //   { kind: "pro", text }    Pro: the list went into the addon, or was kept through an outage
+//   { kind: "free" }         this market has a list today, and only Pro gets it
 //   null                     nothing to say
-// The strategy is paused on goldcap.gg (site 1.104.1, 30.11): its page is gone and the site sends
-// no list, so a list that came is the only thing said. The quiet line for an account without Pro
-// ({ kind: "free" }, the link to the list) and the plain rows ({ kind: "row", value }: no list, the
-// pairing, a failed sync) come back with the strategy; gearBlock still draws both.
+// The site says "not Pro" only where there is a list to get, so a market without one stays silent.
+// gearBlock also draws a plain row ({ kind: "row", value }), which nothing asks for now.
 export function gearLine(g, paired, now) {
   const gear = g.gear;
   if (gear) {
@@ -290,6 +289,8 @@ export function gearLine(g, paired, now) {
         };
       case "kept":
         return { kind: "pro", text: `${pieces(gear.items ?? 0)}, kept in the addon from ${relativeTime(gear.fetchedAt, now)}` };
+      case "notPro":
+        return { kind: "free" };
       default:
         return null;
     }

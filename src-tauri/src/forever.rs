@@ -197,7 +197,21 @@ pub enum ParsedFold {
     Upload(Box<ForeverUpload>),
 }
 
-/// The Forever upload one SavedVariables file holds, as a `ParsedFold`. A non-Forever interface
+/// Both scans one SavedVariables file holds, read in one Lua run: the player's own auction house
+/// (`foreverScan.fold`) and Blackwater, the neutral one (`foreverScan.blackwater`).
+pub fn parse_scans(source: &str) -> Result<(ParsedFold, ParsedFold), String> {
+    let lua = Lua::new_with(StdLib::NONE, LuaOptions::default()).map_err(|e| e.to_string())?;
+    lua.load(source).exec().map_err(|e| e.to_string())?;
+    Ok((parse_scan(&lua, "fold"), parse_scan(&lua, "blackwater")))
+}
+
+/// The home scan alone: the specs' shorthand.
+#[cfg(test)]
+pub fn parse_forever_fold(source: &str) -> Result<ParsedFold, String> {
+    parse_scans(source).map(|(home, _)| home)
+}
+
+/// The upload `foreverScan[slot]` of a loaded file holds, as a `ParsedFold`. A non-Forever interface
 /// is another game's file, never a skip. A courier: the items go as the addon wrote them, and
 /// the site checks their grammar; a `ruleset` with a control character is dropped alone rather
 /// than take the whole fold down with it, exactly as `faction` already is.
@@ -205,20 +219,18 @@ pub enum ParsedFold {
 /// A fold with no realm goes up only with its `server`, which goldcap.gg files under the realm it
 /// learned for it; with neither it is skipped, never filed under a guessed realm: a region has
 /// several Forever realms, and the Companion keeps none the player picked.
-pub fn parse_forever_fold(source: &str) -> Result<ParsedFold, String> {
+fn parse_scan(lua: &Lua, slot: &str) -> ParsedFold {
     use crate::savedvars::{flag, opt_int, opt_string};
-    let lua = Lua::new_with(StdLib::NONE, LuaOptions::default()).map_err(|e| e.to_string())?;
-    lua.load(source).exec().map_err(|e| e.to_string())?;
-    let Ok(Value::Table(db)) = lua.globals().get::<Value>("GoldCapDB") else { return Ok(ParsedFold::Absent) };
-    let Ok(Value::Table(c)) = db.get::<Value>("client") else { return Ok(ParsedFold::Absent) };
+    let Ok(Value::Table(db)) = lua.globals().get::<Value>("GoldCapDB") else { return ParsedFold::Absent };
+    let Ok(Value::Table(c)) = db.get::<Value>("client") else { return ParsedFold::Absent };
     let Some(interface) = opt_int(&c, "interface").filter(|i| is_forever_interface(*i)) else {
-        return Ok(ParsedFold::Absent);
+        return ParsedFold::Absent;
     };
-    let Ok(Value::Table(scan)) = db.get::<Value>("foreverScan") else { return Ok(ParsedFold::Absent) };
-    let Ok(Value::Table(f)) = scan.get::<Value>("fold") else { return Ok(ParsedFold::Absent) };
+    let Ok(Value::Table(scan)) = db.get::<Value>("foreverScan") else { return ParsedFold::Absent };
+    let Ok(Value::Table(f)) = scan.get::<Value>(slot) else { return ParsedFold::Absent };
 
     let at = opt_int(&f, "at");
-    let skip = |why| Ok(ParsedFold::Skipped { at: at.unwrap_or(0), why });
+    let skip = |why| ParsedFold::Skipped { at: at.unwrap_or(0), why };
     let build = opt_string(&c, "build").map(|b| b.trim().to_string()).filter(|b| crate::savedvars::is_valid_passport_build(b));
     let (Some(build), Some(region_id)) = (build, opt_int(&c, "regionId").filter(|r| (1..=999).contains(r))) else {
         return skip(FoldSkip::Client);
@@ -260,7 +272,7 @@ pub fn parse_forever_fold(source: &str) -> Result<ParsedFold, String> {
     if let Some(why) = why {
         return skip(why);
     }
-    Ok(ParsedFold::Upload(Box::new(ForeverUpload {
+    ParsedFold::Upload(Box::new(ForeverUpload {
         client: ForeverClient { interface, build, region_id },
         fold: ForeverFold {
             v,
@@ -280,7 +292,7 @@ pub fn parse_forever_fold(source: &str) -> Result<ParsedFold, String> {
             interface: fold_interface,
             items,
         },
-    })))
+    }))
 }
 
 /// `parse_forever_fold`, as just the upload: the specs' shorthand.
@@ -361,22 +373,26 @@ fn read_impact(body: &serde_json::Value) -> Option<(u32, u32, bool)> {
     (only_yours <= updated).then_some((updated, only_yours, first))
 }
 
-/// Sends one fold to `POST {base}/v1/forever/scans` under the pairing token, with the Forever
-/// passport as `X-GoldCap-Client` (plan 2a Task 3).
-pub async fn upload_fold(client: &reqwest::Client, base: &str, token: &str, up: &ForeverUpload) -> UploadOutcome {
-    let sent = client
-        .post(format!("{base}/v1/forever/scans"))
+/// Posts one scan to `url` under the pairing token, with the Forever passport as `X-GoldCap-Client`
+/// (plan 2a Task 3): the answer's code and body (`Null` when it is not JSON), or why none came.
+async fn post_scan(client: &reqwest::Client, url: String, token: &str, up: &ForeverUpload) -> Result<(u16, serde_json::Value), String> {
+    let res = client
+        .post(url)
         .bearer_auth(token)
         .header(crate::upload::CLIENT_HEADER, format!("{}/{}", up.client.interface, up.client.build))
         .json(up)
         .send()
-        .await;
-    let res = match sent {
-        Ok(r) => r,
-        Err(e) => return UploadOutcome::Retry(crate::sync::describe_err(&e, crate::sync::CLIENT_TIMEOUT)),
+        .await
+        .map_err(|e| crate::sync::describe_err(&e, crate::sync::CLIENT_TIMEOUT))?;
+    Ok((res.status().as_u16(), res.json().await.unwrap_or(serde_json::Value::Null)))
+}
+
+/// Sends one fold to `POST {base}/v1/forever/scans`.
+pub async fn upload_fold(client: &reqwest::Client, base: &str, token: &str, up: &ForeverUpload) -> UploadOutcome {
+    let (code, body) = match post_scan(client, format!("{base}/v1/forever/scans"), token, up).await {
+        Ok(answered) => answered,
+        Err(why) => return UploadOutcome::Retry(why),
     };
-    let code = res.status().as_u16();
-    let body: serde_json::Value = res.json().await.unwrap_or(serde_json::Value::Null);
     let status = body["status"].as_str();
     let market = status
         .filter(|s| matches!(*s, "accepted" | "duplicate"))
@@ -410,6 +426,31 @@ pub async fn upload_fold(client: &reqwest::Client, base: &str, token: &str, up: 
         }
         401 => UploadOutcome::Unauthorized,
         _ => UploadOutcome::Retry(format!("status {code}")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BlackwaterOutcome {
+    /// The site has had its say, in its own words for the log: this scan is never sent again.
+    Done(String),
+    /// Nothing decided: the next tick sends it again. A 401 too, and it never unpairs the install: a
+    /// site from before this route (a rollback) answers one to every path it does not know. The home
+    /// scan and the other uploads show a token that is really refused.
+    Retry(String),
+}
+
+/// Sends one scan of Blackwater to `POST {base}/v1/forever/blackwater-scans`. The answer is only
+/// ever a log line: Blackwater is not the player's own auction house, so no market is read from it.
+pub async fn upload_blackwater(client: &reqwest::Client, base: &str, token: &str, up: &ForeverUpload) -> BlackwaterOutcome {
+    let (code, body) = match post_scan(client, format!("{base}/v1/forever/blackwater-scans"), token, up).await {
+        Ok(answered) => answered,
+        Err(why) => return BlackwaterOutcome::Retry(why),
+    };
+    match (code, body["status"].as_str()) {
+        (200 | 422, Some(status)) => BlackwaterOutcome::Done(format!("{status} {}", body["reason"].as_str().unwrap_or("")).trim_end().into()),
+        (200, None) => BlackwaterOutcome::Retry("200 without a status".into()),
+        (400 | 404 | 409 | 413 | 422, _) => BlackwaterOutcome::Done(format!("{code} {}", body["error"].as_str().unwrap_or("")).trim_end().into()),
+        _ => BlackwaterOutcome::Retry(format!("status {code}")),
     }
 }
 
@@ -716,6 +757,9 @@ pub struct ForeverState {
     pub farm_stamps: BTreeMap<String, (i64, u64)>,
     /// SavedVariables path → the fold `at` the site has had its say about.
     pub sent: BTreeMap<String, i64>,
+    /// SavedVariables path → the `at` of the Blackwater scan the site has had its say about.
+    #[serde(default)]
+    pub blackwater_sent: BTreeMap<String, i64>,
     /// SavedVariables path → the `at` of the skipped fold already logged, so the log says why
     /// once per fold, not every tick.
     #[serde(default)]
@@ -1066,7 +1110,7 @@ pub async fn sync_forever_at(
     }
 }
 
-type ParsedCache = std::collections::HashMap<String, (i64, u64, ParsedFold)>;
+type ParsedCache = std::collections::HashMap<String, (i64, u64, (ParsedFold, ParsedFold))>;
 
 /// (SavedVariables path → (mtime, byte length, the parse result)), for the life of the
 /// process. Shared by every install: paths are absolute, so two installs never collide.
@@ -1086,12 +1130,12 @@ pub(crate) fn file_stamp(path: &Path) -> Option<(i64, u64)> {
     Some((mtime, meta.len()))
 }
 
-/// `parse_forever_fold`, cached by the file's (mtime, length): a tick where nothing on disk
+/// `parse_scans`, cached by the file's (mtime, length): a tick where nothing on disk
 /// changed since the fold was last looked at parses nothing at all — no read, no Lua interpreter
 /// (fix round 1 M2). A file that cannot be stat'd or read right now is never cached, so the next
 /// tick retries it; a file that parses to "no valid fold" (an unknown shape) IS cached as such,
 /// so a genuinely bad file is not re-parsed every tick either.
-fn parse_forever_fold_cached(file: &Path, logger: &crate::logging::Logger) -> Option<ParsedFold> {
+fn parse_forever_fold_cached(file: &Path, logger: &crate::logging::Logger) -> Option<(ParsedFold, ParsedFold)> {
     let stamp = file_stamp(file)?;
     let file_key = file.to_string_lossy().into_owned();
     let cached = parsed_cache()
@@ -1104,7 +1148,7 @@ fn parse_forever_fold_cached(file: &Path, logger: &crate::logging::Logger) -> Op
         return cached;
     }
     let src = std::fs::read_to_string(file).ok()?;
-    let parsed = match parse_forever_fold(&src) {
+    let parsed = match parse_scans(&src) {
         Ok(v) => v,
         Err(e) => {
             logger.error(&format!("{}: not readable yet ({e})", file.display()));
@@ -1167,14 +1211,20 @@ pub async fn sync_forever_at_root(
         let mut newest_skip: Option<(i64, &'static str)> = None;
         // The newest good fold's market facts, for `learn_market`.
         let mut newest_key: Option<(i64, MarketKey)> = None;
+        // The Blackwater scans of the same files, for their own pass below.
+        let mut blackwater_scans: Vec<(String, Box<ForeverUpload>)> = Vec::new();
         for file in &game.saved_vars {
             let file_key = file.to_string_lossy().into_owned();
-            let up = match parse_forever_fold_cached(file, logger) {
-                Some(ParsedFold::Upload(up)) => {
+            let Some((home, blackwater)) = parse_forever_fold_cached(file, logger) else { continue };
+            if let ParsedFold::Upload(up) = blackwater {
+                blackwater_scans.push((file_key.clone(), up));
+            }
+            let up = match home {
+                ParsedFold::Upload(up) => {
                     state.skips.remove(&file_key);
                     up
                 }
-                Some(ParsedFold::Skipped { at, why }) => {
+                ParsedFold::Skipped { at, why } => {
                     // Once per fold: the file is rewritten on every /reload, the fold is not.
                     if state.skips.get(&file_key) != Some(&at) {
                         logger.error(&format!("forever scan from {}: not sent ({}, at {at})", game.folder, why.reason()));
@@ -1185,11 +1235,10 @@ pub async fn sync_forever_at_root(
                     }
                     continue;
                 }
-                Some(ParsedFold::Absent) => {
+                ParsedFold::Absent => {
                     state.skips.remove(&file_key);
                     continue;
                 }
-                None => continue,
             };
             interface = interface.max(up.client.interface);
             newest_ok = newest_ok.max(Some(up.fold.at));
@@ -1270,6 +1319,32 @@ pub async fn sync_forever_at_root(
                 UploadOutcome::Retry(why) => {
                     logger.error(&format!("forever scan from {}: will retry ({why})", game.folder));
                     state.installs.entry(key.clone()).or_default().scan_waits = true;
+                }
+            }
+        }
+        // Blackwater, the neutral auction house: its scans go to a route of their own, and nothing
+        // about the install's own market is learned from them.
+        if !token.is_empty() && !state.installs.get(&key).is_some_and(|e| e.unauthorized) {
+            for (file_key, up) in blackwater_scans {
+                if state.blackwater_sent.get(&file_key) == Some(&up.fold.at) {
+                    continue;
+                }
+                let body_len = serde_json::to_vec(&up).map(|b| b.len()).unwrap_or(0);
+                if body_len > MAX_UPLOAD_BYTES {
+                    logger.error(&format!(
+                        "blackwater scan from {}: {body_len} bytes over the {} MiB cap, not sent",
+                        game.folder,
+                        MAX_UPLOAD_BYTES / (1024 * 1024)
+                    ));
+                    state.blackwater_sent.insert(file_key, up.fold.at);
+                    continue;
+                }
+                match upload_blackwater(client, base, &token, &up).await {
+                    BlackwaterOutcome::Done(answer) => {
+                        logger.info(&format!("blackwater scan from {}: {answer} ({} items)", game.folder, up.fold.items.len()));
+                        state.blackwater_sent.insert(file_key, up.fold.at);
+                    }
+                    BlackwaterOutcome::Retry(why) => logger.error(&format!("blackwater scan from {}: will retry ({why})", game.folder)),
                 }
             }
         }
@@ -1967,12 +2042,13 @@ pub(crate) mod tests {
         assert!(state.installs.values().next().unwrap().unauthorized);
         let lua = std::fs::read_to_string(root.join("_classic_beta_/Interface/AddOns/GoldCap_AppData/AppData.lua")).unwrap();
         assert!(!lua.contains("foreverUpload"), "{lua}");
+        assert!(!lua.contains("foreverBlackwaterUpload"), "{lua}");
 
         let (base, _seen) = serve_once(answer("200 OK", r#"{"status":"accepted","market":"m","items":1974,"dropped":0}"#));
         let state = sync_forever_at_root(&crate::sync::build_client(), &base, &root, &config, &logger, &state_path, &store, 2).await;
         assert!(!state.installs.values().next().unwrap().unauthorized);
         let lua = std::fs::read_to_string(root.join("_classic_beta_/Interface/AddOns/GoldCap_AppData/AppData.lua")).unwrap();
-        assert!(lua.contains("foreverUpload = true"), "{lua}");
+        assert!(lua.contains("foreverUpload = true, foreverBlackwaterUpload = true"), "{lua}");
 
         std::fs::remove_dir_all(&root).ok();
     }
@@ -2117,6 +2193,60 @@ pub(crate) mod tests {
         assert_eq!(parse_forever_fold(no_fold).unwrap(), ParsedFold::Absent);
         let retail = fold_file(r#"interface = 120100, build = "12.1.0.69933", regionId = 3"#, r#"v = 2, at = 1, realm = """#);
         assert_eq!(parse_forever_fold(&retail).unwrap(), ParsedFold::Absent);
+    }
+
+    fn both_file(fold: &str, blackwater: &str) -> String {
+        format!(r#"GoldCapDB = {{ client = {{ {CLIENT} }}, foreverScan = {{ fold = {{ {fold} }}, blackwater = {{ {blackwater} }} }} }}"#)
+    }
+    fn blackwater_scan(at: i64) -> String {
+        good_fold(at).replace("replicate", "browse").replace(ITEM, r#"items = { [2589] = "70,12,,b;", [2592] = "150,3,,b;" }"#)
+    }
+
+    #[test]
+    fn a_save_with_both_scans_gives_both_each_its_own() {
+        let now = crate::luafile::now_unix();
+        let (ParsedFold::Upload(home), ParsedFold::Upload(blackwater)) = parse_scans(&both_file(&good_fold(now - 60), &blackwater_scan(now))).unwrap() else { panic!() };
+        assert_eq!((home.fold.at, blackwater.fold.at), (now - 60, now));
+        assert_eq!(home.fold.items.keys().collect::<Vec<_>>(), vec!["1"]);
+        assert_eq!(blackwater.fold.items.keys().collect::<Vec<_>>(), vec!["2589", "2592"]);
+        assert_eq!(blackwater.fold.items["2589"], "70,12,,b;");
+        assert_eq!((blackwater.fold.source.as_str(), &blackwater.client), ("browse", &home.client));
+    }
+
+    #[test]
+    fn an_older_addons_save_has_no_blackwater_scan_and_the_same_home_one() {
+        let good = good_fold(crate::luafile::now_unix());
+        let (home, blackwater) = parse_scans(&fold_file(CLIENT, &good)).unwrap();
+        assert_eq!(blackwater, ParsedFold::Absent);
+        assert_eq!(home, parse_scans(&both_file(&good, &blackwater_scan(1))).unwrap().0);
+        assert!(matches!(home, ParsedFold::Upload(_)));
+    }
+
+    #[test]
+    fn a_damaged_blackwater_scan_leaves_the_home_one_whole() {
+        let now = crate::luafile::now_unix();
+        let good = good_fold(now - 60);
+        let (home, blackwater) = parse_scans(&both_file(&good, &blackwater_scan(now).replace("v = 2, ", ""))).unwrap();
+        assert_eq!(blackwater, ParsedFold::Skipped { at: now, why: FoldSkip::Missing("v") });
+        assert_eq!(home, parse_forever_fold(&fold_file(CLIENT, &good)).unwrap());
+    }
+
+    #[test]
+    fn both_scans_of_a_file_are_kept_together_until_it_changes() {
+        let now = crate::luafile::now_unix();
+        let m = Market::new("both-cached", &both_file(&good_fold(now - 60), &blackwater_scan(now)), "");
+        let ats = || match parse_forever_fold_cached(&m.file, &m.logger) {
+            Some((ParsedFold::Upload(home), ParsedFold::Upload(blackwater))) => (home.fold.at, blackwater.fold.at),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(ats(), (now - 60, now));
+        // The same time and length: the file is not read again, whatever is in it.
+        let saved = std::fs::metadata(&m.file).unwrap().modified().unwrap();
+        std::fs::write(&m.file, both_file(&good_fold(now - 50), &blackwater_scan(now - 1))).unwrap();
+        std::fs::File::options().write(true).open(&m.file).unwrap().set_modified(saved).unwrap();
+        assert_eq!(ats(), (now - 60, now));
+        m.rewrite(&both_file(&good_fold(now - 50), &blackwater_scan(now - 1)));
+        assert_eq!(ats(), (now - 50, now - 1));
     }
 
     #[test]
@@ -2508,7 +2638,7 @@ pub(crate) mod tests {
         // The Forever install got its own AppData; retail's folder got nothing.
         let forever_dir = root.join("_classic_beta_/Interface/AddOns/GoldCap_AppData");
         assert!(forever_dir.join(crate::luafile::FOREVER_TOC_FILE_NAME).is_file());
-        assert!(std::fs::read_to_string(forever_dir.join(crate::luafile::LUA_FILE_NAME)).unwrap().contains("foreverUpload = true"));
+        assert!(std::fs::read_to_string(forever_dir.join(crate::luafile::LUA_FILE_NAME)).unwrap().contains("foreverUpload = true, foreverBlackwaterUpload = true"));
         assert!(!root.join("_retail_/Interface/AddOns/GoldCap_AppData").exists());
         // The same fold on the next tick is not sent again (no server is listening now).
         let again = sync_forever_at(&crate::sync::build_client(), "http://127.0.0.1:9", &config, &logger, &state_path, &store, 1_790_464_900).await;
@@ -2667,7 +2797,7 @@ pub(crate) mod tests {
         assert_eq!(state.games[0].state.impact.as_ref(), Some(&want), "the Status screen reads it off the game row");
         assert_eq!(
             std::fs::read_to_string(&lua_path).unwrap(),
-            "GoldCap_AppData = { foreverUpload = true, foreverImpact = { { at = 1790464249, updated = 412, onlyYours = 38, realm = 'Classic Beta PvE 2', faction = 'Horde' } }, writtenAt = 1790464500 }\n"
+            "GoldCap_AppData = { foreverUpload = true, foreverBlackwaterUpload = true, foreverImpact = { { at = 1790464249, updated = 412, onlyYours = 38, realm = 'Classic Beta PvE 2', faction = 'Horde' } }, writtenAt = 1790464500 }\n"
         );
         // It is kept on disk: a restart still has it.
         assert_eq!(ForeverState::load_from(&state_path).impacts.get(&file_key), Some(&want));
@@ -2682,8 +2812,8 @@ pub(crate) mod tests {
         assert_eq!(state.installs.values().next().unwrap().impact, None);
         assert_eq!(
             std::fs::read_to_string(&lua_path).unwrap(),
-            "GoldCap_AppData = { foreverUpload = true, writtenAt = 1790464800 }\n",
-            "no numbers, no key: the bytes 1.15.0 wrote"
+            "GoldCap_AppData = { foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = 1790464800 }\n",
+            "no numbers, no key"
         );
         std::fs::remove_dir_all(&root).ok();
     }
@@ -2778,6 +2908,13 @@ pub(crate) mod tests {
         let text = serde_json::to_string(&new).unwrap();
         assert_eq!(serde_json::from_str::<ForeverState>(&text).unwrap(), new);
         assert!(text.contains(r#""names_sent":{"/a":["ab12"]}"#) && text.contains(r#""farm_sent":{"/a":["cd34"]}"#), "{text}");
+
+        // And for the Blackwater scans.
+        assert!(loaded.blackwater_sent.is_empty());
+        new.blackwater_sent.insert("/a".into(), 1794600000);
+        let text = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<ForeverState>(&text).unwrap(), new);
+        assert!(text.contains(r#""blackwater_sent":{"/a":1794600000}"#), "{text}");
 
         // And for a market looked up from the fold: a file from before it has none.
         assert_eq!(loaded.installs["/w"].market_lookup, None);
@@ -3020,6 +3157,7 @@ pub(crate) mod tests {
         let lua = m.app_data();
         assert!(lua.contains(&format!("foreverString = '{}'", crowd_body("us-x-horde"))), "{lua}");
         assert!(!lua.contains("foreverUpload"), "unpaired: the addon must not promise sharing: {lua}");
+        assert!(!lua.contains("foreverBlackwaterUpload"), "unpaired: the addon must not promise sharing: {lua}");
 
         // The next tick, and the next app start: the same fold is not asked about again.
         let (_, seen) = m.tick(vec![(CROWD, crowd_found("us-x-horde"))]).await;
@@ -3115,6 +3253,185 @@ pub(crate) mod tests {
         assert_eq!(state.installs[&m.install_key()].market.as_deref(), Some("us-y-horde"));
     }
 
+    const BLACKWATER: &str = "POST /v1/forever/blackwater-scans ";
+    const HOME_AT: i64 = 1_790_464_249;
+
+    fn save_with_both(blackwater_at: i64) -> String {
+        both_file(&format!("{}, faction = \"Horde\"", good_fold(HOME_AT)), &blackwater_scan(blackwater_at))
+    }
+    fn blackwater_accepted() -> String {
+        answer("200 OK", r#"{"status":"accepted"}"#)
+    }
+    fn blackwater_posts(seen: &[String]) -> usize {
+        seen.iter().filter(|l| l.starts_with(BLACKWATER)).count()
+    }
+    impl Market {
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.root.join("logs").join(crate::logging::LOG_FILE_NAME)).unwrap_or_default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_blackwater_upload_goes_to_its_own_route_as_the_home_one_does() {
+        let (_, ParsedFold::Upload(up)) = parse_scans(&save_with_both(HOME_AT + 60)).unwrap() else { panic!() };
+        let (base, seen) = serve_once(blackwater_accepted());
+        let out = upload_blackwater(&crate::sync::build_client(), &base, "tok", &up).await;
+        assert_eq!(out, BlackwaterOutcome::Done("accepted".into()));
+        let request = seen.recv().unwrap();
+        let lower = request.to_ascii_lowercase();
+        assert!(request.starts_with(BLACKWATER), "{request}");
+        assert!(lower.contains("x-goldcap-client: 16001/1.60.1.71037") && lower.contains("authorization: bearer tok"), "{request}");
+        let body: serde_json::Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body, serde_json::to_value(&up).unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_blackwater_answer_in_its_own_words() {
+        let (_, ParsedFold::Upload(up)) = parse_scans(&save_with_both(HOME_AT + 60)).unwrap() else { panic!() };
+        let done = |words: &str| BlackwaterOutcome::Done(words.into());
+        let retry = |why: &str| BlackwaterOutcome::Retry(why.into());
+        let cases = [
+            ("200 OK", r#"{"status":"accepted","market":"m"}"#, done("accepted")),
+            ("200 OK", r#"{"status":"duplicate"}"#, done("duplicate")),
+            ("200 OK", r#"{"status":"quarantined","reason":"unlinked"}"#, done("quarantined unlinked")),
+            ("422 Unprocessable Entity", r#"{"status":"rejected","reason":"stale"}"#, done("rejected stale")),
+            ("422 Unprocessable Entity", "<html>", done("422")),
+            ("400 Bad Request", r#"{"error":"bad_request"}"#, done("400 bad_request")),
+            ("404 Not Found", r#"{"error":"not_found"}"#, done("404 not_found")),
+            ("409 Conflict", r#"{"error":"wrong_game"}"#, done("409 wrong_game")),
+            ("413 Payload Too Large", "<html>", done("413")),
+            ("401 Unauthorized", r#"{"error":"unauthorized"}"#, retry("status 401")),
+            ("200 OK", r#"{"ok":true}"#, retry("200 without a status")),
+            ("429 Too Many Requests", r#"{"error":"rate_limited"}"#, retry("status 429")),
+            ("500 Internal Server Error", "{}", retry("status 500")),
+        ];
+        for (status, body, want) in cases {
+            let (base, _seen) = serve_once(answer(status, body));
+            assert_eq!(upload_blackwater(&crate::sync::build_client(), &base, "tok", &up).await, want, "{status} {body}");
+        }
+        let unreached = upload_blackwater(&crate::sync::build_client(), "http://127.0.0.1:9", "tok", &up).await;
+        assert!(matches!(unreached, BlackwaterOutcome::Retry(_)), "{unreached:?}");
+    }
+
+    #[tokio::test]
+    async fn a_blackwater_scan_is_sent_once_and_a_new_one_again() {
+        let m = Market::new("blackwater-once", &save_with_both(HOME_AT + 60), "tok");
+        let routes = || vec![(SCAN, scan_accepted()), (BLACKWATER, blackwater_accepted())];
+        let (state, seen) = m.tick(routes()).await;
+        assert_eq!(seen.iter().take(2).map(|l| l.starts_with(BLACKWATER)).collect::<Vec<_>>(), vec![false, true], "after the home scan: {seen:?}");
+        assert_eq!(blackwater_posts(&seen), 1, "{seen:?}");
+        assert_eq!(state.blackwater_sent[&m.file.to_string_lossy().into_owned()], HOME_AT + 60);
+        assert_eq!(m.log().matches("blackwater scan from _classic_beta_: accepted (2 items)").count(), 1, "{}", m.log());
+
+        let (_, seen) = m.tick(routes()).await;
+        assert_eq!(blackwater_posts(&seen), 0, "{seen:?}");
+        // A /reload with the same scan is not a new one.
+        m.rewrite(&(save_with_both(HOME_AT + 60) + "\n"));
+        let (_, seen) = m.tick(routes()).await;
+        assert_eq!(blackwater_posts(&seen), 0, "{seen:?}");
+
+        m.rewrite(&save_with_both(HOME_AT + 120));
+        let (state, seen) = m.tick(routes()).await;
+        assert_eq!((blackwater_posts(&seen), seen.iter().filter(|l| l.starts_with(SCAN)).count()), (1, 0), "{seen:?}");
+        assert_eq!(state.blackwater_sent[&m.file.to_string_lossy().into_owned()], HOME_AT + 120);
+    }
+
+    #[tokio::test]
+    async fn a_final_answer_ends_a_blackwater_scan_and_an_outage_does_not() {
+        for (status, body, ends) in [
+            ("404 Not Found", r#"{"error":"not_found"}"#, true),
+            ("422 Unprocessable Entity", r#"{"status":"rejected","reason":"stale"}"#, true),
+            ("400 Bad Request", r#"{"error":"bad_request"}"#, true),
+            ("500 Internal Server Error", "{}", false),
+        ] {
+            let m = Market::new(&format!("blackwater-{}", &status[..3]), &save_with_both(HOME_AT + 60), "tok");
+            let (state, _) = m.tick(vec![(SCAN, scan_accepted()), (BLACKWATER, answer(status, body))]).await;
+            assert_eq!(state.blackwater_sent.len(), usize::from(ends), "{status}");
+            assert!(!state.installs[&m.install_key()].scan_waits, "the card is about the home scan: {status}");
+            let (_, seen) = m.tick(vec![(BLACKWATER, blackwater_accepted())]).await;
+            assert_eq!(blackwater_posts(&seen), usize::from(!ends), "{status} {seen:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_401_to_a_blackwater_scan_never_unpairs_the_install_and_the_scan_goes_again() {
+        let m = Market::new("blackwater-older-site", &save_with_both(HOME_AT + 60), "tok");
+        let unknown_path = answer("401 Unauthorized", r#"{"error":"unauthorized"}"#);
+        let (state, _) = m.tick(vec![(SCAN, scan_accepted()), (BLACKWATER, unknown_path)]).await;
+        assert!(!state.installs[&m.install_key()].unauthorized, "a site from before the route answers so");
+        assert!(state.blackwater_sent.is_empty());
+        assert!(m.app_data().contains("foreverUpload = true, foreverBlackwaterUpload = true"), "{}", m.app_data());
+        let (state, seen) = m.tick(vec![(BLACKWATER, blackwater_accepted())]).await;
+        assert_eq!((blackwater_posts(&seen), state.blackwater_sent.len()), (1, 1), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_holds_the_blackwater_scan_until_the_install_is_paired_again() {
+        let mut m = Market::new("blackwater-refused", &save_with_both(HOME_AT + 60), "old");
+        let (state, seen) = m.tick(vec![(SCAN, answer("401 Unauthorized", "{}")), (BLACKWATER, blackwater_accepted())]).await;
+        assert!(state.installs[&m.install_key()].unauthorized);
+        assert_eq!((blackwater_posts(&seen), state.blackwater_sent.len()), (0, 0), "{seen:?}");
+        assert!(!m.app_data().contains("foreverUpload"), "{}", m.app_data());
+        assert!(!m.app_data().contains("foreverBlackwaterUpload"), "{}", m.app_data());
+
+        m.config.companion_token = "new".into();
+        let (state, seen) = m.tick(vec![(SCAN, scan_accepted()), (BLACKWATER, blackwater_accepted())]).await;
+        assert_eq!((blackwater_posts(&seen), state.blackwater_sent.len()), (1, 1), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn the_install_is_the_same_with_and_without_a_blackwater_scan() {
+        let accepted = || answer("200 OK", r#"{"status":"accepted","market":"us-x-horde","items":1,"dropped":0,"impact":{"updated":1,"onlyYours":1,"firstOnMarket":false}}"#);
+        // Blackwater's scan is the newer one, from another realm and faction, and its answer names a
+        // market it never should.
+        let blackwater = blackwater_scan(HOME_AT + 60).replace(r#"realm = "R""#, r#"realm = "Other", faction = "Neutral""#);
+        let home = format!("{}, faction = \"Horde\"", good_fold(HOME_AT));
+        let wrong = answer("200 OK", r#"{"status":"accepted","market":"blackwater","realm":"Other","impact":{"updated":9,"onlyYours":9,"firstOnMarket":true}}"#);
+        let damaged = blackwater.replace("v = 2, ", "");
+        let mut entries = Vec::new();
+        for (label, lua) in [
+            ("same-without", fold_file(CLIENT, &home)),
+            ("same-with", both_file(&home, &blackwater)),
+            ("same-damaged", both_file(&home, &damaged)),
+        ] {
+            let m = Market::new(label, &lua, "tok");
+            let (state, seen) = m.tick(vec![(SCAN, accepted()), (BLACKWATER, wrong.clone()), (CROWD, crowd_found("us-x-horde"))]).await;
+            assert_eq!(blackwater_posts(&seen), usize::from(label == "same-with"), "{label} {seen:?}");
+            assert_eq!(state.impacts.len(), 1, "{label}");
+            entries.push(state.installs[&m.install_key()].clone());
+        }
+        assert_eq!((entries[0].market.as_deref(), entries[0].realm.as_deref(), entries[0].faction.as_deref()), (Some("us-x-horde"), Some("R"), Some("Horde")));
+        assert_eq!((entries[0].note.as_deref(), entries[0].sent_items, entries[0].last_sent_at), (None, Some(1), Some(NOW_MARKET)));
+        assert!(entries[0].impact.is_some());
+        assert_eq!(entries[1], entries[0]);
+        assert_eq!(entries[2], entries[0]);
+    }
+
+    #[tokio::test]
+    async fn a_blackwater_scan_alone_is_sent_and_teaches_no_market() {
+        let alone = fold_file(CLIENT, &blackwater_scan(HOME_AT)).replace("{ fold = {", "{ blackwater = {");
+        let m = Market::new("blackwater-alone", &alone, "tok");
+        let (state, seen) = m.tick(vec![(BLACKWATER, blackwater_accepted()), (LOOKUP, market_found("us-x-horde"))]).await;
+        assert_eq!(blackwater_posts(&seen), 1, "{seen:?}");
+        assert!(asked(&seen).is_empty(), "{seen:?}");
+        let entry = &state.installs[&m.install_key()];
+        assert_eq!((&entry.market, entry.last_scan_at, entry.last_sent_at, state.sent.len()), (&None, None, None, 0));
+
+        let unpaired = Market::new("blackwater-unpaired", &alone, "");
+        let (state, seen) = unpaired.tick(vec![]).await;
+        assert!(seen.is_empty() && state.blackwater_sent.is_empty(), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_blackwater_scan_too_large_to_send_is_remembered_and_the_card_says_nothing() {
+        let entries: String = (1..=9000).map(|i| format!("[{i}] = \"{}\",", "1".repeat(MAX_ITEM_CHARS))).collect();
+        let m = Market::new("blackwater-large", &both_file(&good_fold(HOME_AT), &good_fold(HOME_AT + 60).replace(ITEM, &format!("items = {{ {entries} }}"))), "tok");
+        let (state, seen) = m.tick(vec![(SCAN, scan_accepted()), (BLACKWATER, blackwater_accepted())]).await;
+        assert_eq!((blackwater_posts(&seen), state.blackwater_sent.len()), (0, 1), "{seen:?}");
+        assert_eq!(state.installs[&m.install_key()].note, None);
+        assert!(m.log().contains("blackwater scan from _classic_beta_: ") && m.log().contains("over the 2 MiB cap, not sent"), "{}", m.log());
+    }
+
     const GEAR: &str = "GET /v1/companion/forever-gear?";
 
     fn scan_accepted() -> String {
@@ -3182,8 +3499,8 @@ pub(crate) mod tests {
     /// `AppData.lua` of a paired install with `forever` as its `foreverString`, or none.
     fn paired_app_data(forever: Option<&str>, now: i64) -> String {
         match forever {
-            Some(s) => format!("GoldCap_AppData = {{ foreverString = '{s}', foreverUpload = true, writtenAt = {now} }}\n"),
-            None => format!("GoldCap_AppData = {{ foreverUpload = true, writtenAt = {now} }}\n"),
+            Some(s) => format!("GoldCap_AppData = {{ foreverString = '{s}', foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = {now} }}\n"),
+            None => format!("GoldCap_AppData = {{ foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = {now} }}\n"),
         }
     }
     fn gear_asked(seen: &[String]) -> Vec<&String> {
@@ -3439,7 +3756,7 @@ pub(crate) mod tests {
         let entry = &state.installs[&m.install_key()];
         assert!(!entry.unauthorized);
         assert_eq!(entry.refused_token, None);
-        assert!(m.app_data().contains("foreverUpload = true"), "{}", m.app_data());
+        assert!(m.app_data().contains("foreverUpload = true, foreverBlackwaterUpload = true"), "{}", m.app_data());
         assert!(!serde_json::to_string(&state).unwrap().contains("\"new\""), "the token itself is never written");
     }
 

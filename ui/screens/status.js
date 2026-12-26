@@ -22,6 +22,7 @@ import {
 } from "../lib/format.js";
 import { brandMarkSvg } from "../lib/brandMark.js";
 import { ICON, el, wowIcon, addonIcon, portrait, glyph, orb, outIcon } from "../lib/art.js";
+import { gameParts, planStrip } from "./homePlate.js";
 
 const POLL_MS = 5000;
 
@@ -205,13 +206,15 @@ export function render(root, ctx) {
     ctx.show("settings", { focus: "pair" });
   }
 
-  function foreverPlate(g, s, addonByFolder, now) {
+  // `own`: the account's own numbers and links, the same for every Forever install, so the first
+  // plate carries them.
+  function foreverPlate(g, s, addonByFolder, now, own) {
     const plate = el("section", "plate");
     const c = addonByFolder.get(g.folder) ?? null;
     addonByFolder.delete(g.folder);
     const headEl = plateHead("forever", "WoW: Forever", foreverMarketLine(g), g.faction);
     const rows = el("div", "rows");
-    plate.append(headEl, rows);
+    plate.append(headEl, ...own, rows);
 
     const scanNow = foreverScanRow(g, s.paired, now);
     const scan = srow(ICON.scan, scanNow);
@@ -277,6 +280,8 @@ export function render(root, ctx) {
       plate.append(ask);
     }
 
+    plate.append(...gameParts(s.home, "retail", now, openLink));
+
     const rows = el("div", "rows");
     plate.append(rows);
     for (const r of retailRows(s, now)) {
@@ -341,7 +346,12 @@ export function render(root, ctx) {
       plate.append(el("p", "hint", "Pick your games to start: prices come once a game folder is set."), go);
       plates.push(plate);
     }
-    for (const g of foreverGames(s)) plates.push(foreverPlate(g, s, byFolder, now));
+    const plan = planStrip(s.home, now, openLink);
+    if (plan) plates.push(plan);
+    foreverGames(s).forEach((g, i) => {
+      const own = i === 0 ? gameParts(s.home, "forever", now, openLink) : [];
+      plates.push(foreverPlate(g, s, byFolder, now, own));
+    });
     if (s.retailEnabled) plates.push(retailPlate(s, retailAddon, now));
     for (const c of byFolder.values()) plates.push(addonPlate(c, "forever"));
     if (!s.retailEnabled && retailAddon) plates.push(addonPlate(retailAddon, "retail"));
@@ -361,6 +371,12 @@ export function render(root, ctx) {
     const t = nowSec();
     heroSubEl.textContent = heroSub(snapshot, t);
     for (const paint of timed) paint(t);
+  }
+
+  function openLink(id) {
+    ctx.api.openHomeLink(id).catch((e) => {
+      if (!disposed) ctx.toast(String(e), true);
+    });
   }
 
   function openList(g) {

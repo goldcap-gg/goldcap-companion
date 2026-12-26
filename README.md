@@ -41,18 +41,20 @@ The complete list. Every address is ours, and nothing else is contacted.
 | `GET api.goldcap.gg/v1/addon/forever-market` | WoW: Forever only, while no scan of yours has gone up: which auction house your newest scan is from (region, server number, realm and faction from that scan, nothing else), so every player's prices come back without pairing |
 | `GET api.goldcap.gg/v1/forever/addon-data` | WoW: Forever only: every player's prices for your auction house |
 | `POST /v1/forever/scans` | WoW: Forever only: your auction house scan (realm, faction, game build and the price of each item, no names) |
+| `POST /v1/forever/blackwater-scans` | WoW: Forever only: your scan of Blackwater, the neutral auction house (the same as above: region, realm, faction, game build and the price of each item, no names), so every player's BLACKWATER board has fresher prices |
 | `POST /v1/forever/run-purchases` | WoW: Forever only: what you bought in the addon's BUY tab from a list made on goldcap.gg (item, amount, price, time, character), so the list on the site shows what is done |
 | `POST /v1/forever/ledger/upload` | WoW: Forever only: your trades and gold readings, for the ledger on goldcap.gg |
 | `POST /v1/forever/sources` | WoW: Forever only: the trainers and merchants you opened (npc id, name, zone, your game language, and what they teach or sell with prices); nothing about your character |
 | `POST /v1/forever/loot` | WoW: Forever only: what the GoldCap addon counted about your loot. For each creature, herb, vein or chest and the zone it was in: how often you looted it, the copper and the items it gave, and the lowest and highest level you were when you did. With it go a random id the addon drew for your game install, your region and the game build. No character or realm name |
 | `POST /v1/forever/loot-names` | WoW: Forever only, with the loot counts: the names of the creatures, herbs, veins and chests you looted, in your game language, and the dungeon each was looted in, so the site can name them. Nothing about your character. Not sent while `/gc loot off` is on |
 | `POST /v1/forever/farm-sessions` | WoW: Forever only: your farm sessions (when, how long, how many loots, the copper and items they gave, the zones and dungeon, the spots on the zone's map where you looted what, your level and class, your party size), under the random id the addon drew for your game install. No character or realm name. The addon says so in chat before the first one goes; turn it off in its Settings > LOOT or with `/gc loot off`, and none is read |
-| `POST /v1/forever/owned-lots` | WoW: Forever only: your own auctions (auction id, item, amount, price, character, when it was seen, when it ends or was cancelled), so the site can tell you when one is undercut, sold or expired |
+| `POST /v1/forever/owned-lots` | WoW: Forever only: your own auctions (auction id, item, amount, price, character, when it was seen, when it ends or was cancelled), so the site can show them to you and tell you what sold and what came back while you were away |
 | `POST api.goldcap.gg/v1/companion/claim` | trades your pairing code for a token |
 | `POST /v1/ledger/upload`, `/v1/live-observations`, `/v1/owned-lots`, `/v1/addon/item-names` | your own rows, from the addon's saved data |
 | `POST /v1/ledger/holdings`, `/v1/forever/ledger/holdings` | what your characters hold (item and amount per character and place: bags, bank, warband, mail, auctions, guild bank, and when each was read) and the items you mailed between characters, so stock you no longer have leaves your ledger |
 | `GET /v1/lists/companion`, `/v1/ledger/summary/companion` | what the window shows you |
 | `GET /v1/companion/notifications` | while paired, once a minute: the notifications goldcap.gg has for you, shown on your desktop |
+| `GET /v1/companion/home` | while paired, and only with the window open: your week, the lots you have up, what happened to them while you were away and your plan, for the window to show |
 | `GET /v1/companion/forever-gear` | WoW: Forever only, while paired and after every player's prices came back: goldcap.gg's Blue and purple gear list for your auction house, for the GoldCap addon. Only a Pro account gets one |
 | `GET goldcap.gg/downloads/updater.json` | checking for a new version, every four hours — unless you turn that off in Settings and check with the button instead |
 | `GET goldcap.gg/downloads/addon/addon.json`, `addon.json.sig` | which GoldCap addon release is the newest, at start and every four hours, whoever looks after your copy and even before a game folder is set up; every two minutes while an update waits for the game to close or after one failed, then less often while it keeps failing. None of the addon requests are made while "Install and update the GoldCap addon" is off in Settings |
@@ -61,7 +63,9 @@ The complete list. Every address is ours, and nothing else is contacted.
 Every `POST` in that list is refused by the app itself until you pair it, so an
 unpaired companion only ever reads. There is no usage tracking of any kind. The
 only address it can open in your browser is `goldcap.gg`, and that limit is
-enforced by the app's own permissions file rather than by good intentions.
+enforced by the app's own permissions file rather than by good intentions. A
+page opened from the window says in its address that it was opened from here
+(`utm_source=companion`).
 
 On disk it writes three things: the price file in your `AddOns` folder, the
 `GoldCap` addon folder next to it (only where there is none, where the Companion
