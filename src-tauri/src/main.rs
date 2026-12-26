@@ -22,6 +22,7 @@ mod forever_sources;
 mod games;
 mod health;
 mod holdings;
+mod home;
 mod ledger_summary;
 mod open_lots;
 #[cfg(target_os = "linux")]
@@ -93,6 +94,7 @@ fn main() {
             commands::unpair,
             commands::open_account_page,
             commands::open_forever_list,
+            commands::open_home_link,
             commands::list_region_realms,
             commands::update_ready,
             commands::check_for_updates,
@@ -121,6 +123,7 @@ fn main() {
 
             let (config_tx, config_rx) = watch::channel(initial_config.clone());
             let notify_config_rx = config_tx.subscribe();
+            let home_config_rx = config_tx.subscribe();
             let (trigger_tx, trigger_rx) = mpsc::channel::<()>(4);
             let status = Arc::new(Mutex::new(sync::SyncStatus::default()));
 
@@ -173,6 +176,13 @@ fn main() {
                 logger.clone(),
             ));
 
+            // The player's own numbers from goldcap.gg, while the window is open.
+            tauri::async_runtime::spawn(home::run_loop(
+                sync::build_client(),
+                home_config_rx,
+                logger.clone(),
+            ));
+
             let client = sync::build_client();
             let sync_refresh_handle = handle.clone();
             tauri::async_runtime::spawn(sync::run_loop(
@@ -182,7 +192,10 @@ fn main() {
                 status,
                 logger,
                 config_dir.clone(),
-                move || tray::refresh(&sync_refresh_handle),
+                move || {
+                    home::synced();
+                    tray::refresh(&sync_refresh_handle);
+                },
             ));
 
             // Cosmetic ticker: keeps the "Nm ago" status label advancing

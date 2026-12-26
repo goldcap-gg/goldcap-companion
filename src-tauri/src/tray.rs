@@ -79,6 +79,8 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
 /// Opens the app window, or focuses it if it's already open.
 pub fn open_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        // Neither of the two below brings back a minimized window.
+        let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
         return;

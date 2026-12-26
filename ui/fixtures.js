@@ -717,3 +717,75 @@ FIXTURES["forever: the gear list failed this time"] = {
 
 // Every older snapshot predates the addon install and carries none.
 for (const f of Object.values(FIXTURES)) f.status.addons ??= [];
+
+// ---- what goldcap.gg says about the account: the way back into the game, the week, the plan ----
+
+const LINKS = {
+  ledger: ["Ledger", "ability_racial_packhobgoblin", "What every sale and purchase made you"],
+  auctions: ["My auctions", "inv_hammer_05", "Every lot you have up, on all characters"],
+  strategies: ["Strategies", "inv_misc_coinbag_special", "Ways to make gold, with measured results"],
+  groups: ["Groups", "inv_crate_04", "Your groups and what they earn"],
+  farm: ["Farm", "inv_sword_19", "What every zone pays an hour"],
+  alerts: ["Alerts", "inv_misc_bell_01", "A message when a price is where you want it"],
+};
+function links(game, names) {
+  return names.map((n) => ({ id: `${game}-${n}`, label: LINKS[n][0], icon: LINKS[n][1], title: LINKS[n][2], url: `https://goldcap.gg/${n}` }));
+}
+const soldItems = [
+  { itemId: 4306, name: "Silk Cloth", icon: "inv_fabric_silk_01", quality: 1, quantity: 60, copper: 54000 },
+  { itemId: 1210, name: "Shadowgem", icon: "inv_misc_gem_bloodstone_02", quality: 2, quantity: 3, copper: 27000 },
+  { itemId: 2949, name: "Mariner Boots", icon: "inv_boots_05", quality: 2, quantity: 1, copper: 48700 },
+  { itemId: 2771, name: "Tin Ore", icon: "inv_ore_iron_01", quality: 1, quantity: 24, copper: 31200 },
+  { itemId: 10940, name: "Strange Dust", icon: "inv_enchant_duststrange", quality: 1, quantity: 15, copper: 22500 },
+  { itemId: 2447, name: "Peacebloom", icon: "inv_misc_flower_02", quality: 1, quantity: 40, copper: 18000 },
+];
+const proGame = {
+  away: {
+    since: NOW - 8.2 * 3600, sold: 12, returned: 2, undercut: 3, pro: null,
+    detail: {
+      copper: 201400,
+      characters: [{ name: "Bankalt", sold: 8, copper: 140000 }, { name: "Stormhoof", sold: 4, copper: 61400 }],
+      items: soldItems, itemKinds: 8,
+    },
+  },
+  week: { sales: 143, copper: 1486000 }, profitWeek: 611000, up: { lots: 26, copper: 643000 },
+  links: links("forever", ["ledger", "auctions", "strategies", "farm", "alerts"]),
+};
+const freeGame = {
+  ...proGame,
+  away: {
+    ...proGame.away, detail: null,
+    pro: { id: "away-pro", text: "Pro names what sold, for how much and on which character.", action: "See Pro", url: "https://goldcap.gg/pricing" },
+  },
+  profitWeek: null,
+};
+const planCard = (over) => ({ id: "plan", tone: "offer", title: "", text: "", action: "Keep Pro", url: "https://goldcap.gg/pricing", at: null, ...over });
+const proHome = { plan: { tier: "pro", card: null }, games: { forever: proGame } };
+const freeHome = {
+  plan: { tier: "free", card: planCard({ title: "Your free Pro ended on {day}", text: "Everything you sent is kept. $2.99 for the first month, then $4.99 a month.", action: "Get Pro", at: NOW - 2 * 86400 }) },
+  games: { forever: freeGame },
+};
+const only = (home, over = {}) => ({
+  config: { ...forever, retailEnabled: false },
+  status: {
+    ...tarrenMill, retailEnabled: false, accountPlan: home.plan.tier, home,
+    games: [thunderfury(home.plan.tier === "pro" ? {} : { gear: { state: "notPro", items: null, writtenAt: null, fetchedAt: null } })],
+    addons: [foreverAddon({})], ...over,
+  },
+});
+FIXTURES["home: Pro, back after a night"] = only(proHome);
+FIXTURES["home: free, back after a night"] = only(freeHome);
+FIXTURES["home: free days end soon"] = only({ ...proHome, plan: { tier: "pro", card: planCard({ title: "Your free Pro ends in {left}", text: "$2.99 for the first month, then $4.99 a month.", at: NOW + 20 * 3600 }) } });
+FIXTURES["home: free days, two left"] = only({ ...proHome, plan: { tier: "pro", card: planCard({ tone: "quiet", title: "Your free Pro: {left} left", text: "It simply ends, and nothing is charged.", action: "", at: NOW + 50 * 3600 }) } });
+FIXTURES["home: payment failed"] = only({ ...proHome, plan: { tier: "pro", card: planCard({ tone: "bad", title: "Your last payment did not go through", text: "Pro is still on and the charge will be tried again. Updating the card takes a minute.", action: "Update the card" }) } });
+FIXTURES["home: order left half way"] = only({ ...freeHome, plan: { tier: "free", card: planCard({ title: "Your order from {day} is not finished", text: "Nothing was charged. $2.99 for the first month, then $4.99 a month.", action: "Finish it", at: NOW - 86400 }) } });
+FIXTURES["home: free, nothing new"] = only({ plan: { tier: "free", card: planCard({ tone: "quiet", title: "Pro shows what every sale made you", text: "$4.99 a month, or $49 a year.", action: "See Pro" }) }, games: { forever: { ...freeGame, away: null } } });
+FIXTURES["home: nothing sold while away"] = only({ ...proHome, games: { forever: { ...proGame, away: null, week: { sales: 9, copper: 48200 }, profitWeek: 12100, up: { lots: 4, copper: 31500 } } } });
+FIXTURES["home: both games"] = {
+  config: { ...forever, realmSlug: "", realmAuto: true },
+  status: {
+    ...tarrenMill, accountPlan: "pro",
+    home: { ...proHome, games: { forever: proGame, retail: { away: null, week: { sales: 31, copper: 4182300000 }, profitWeek: 911200000, up: { lots: 12, copper: 1220000000 }, links: links("retail", ["ledger", "auctions", "groups", "strategies", "alerts"]) } } },
+    games: [thunderfury({})], addons: [foreverAddon({}), addon41({})],
+  },
+};

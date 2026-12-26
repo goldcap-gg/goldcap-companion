@@ -33,6 +33,8 @@ export const unpair = () => invoke("unpair");
 export const openAccountPage = () => invoke("open_account_page");
 /** The Blue and purple gear list on goldcap.gg for a region ("eu", "us", ...), in the browser. */
 export const openForeverList = (region) => invoke("open_forever_list", { region });
+/** A link goldcap.gg sent with the player's own numbers (`s.home`), by its id, in the browser. */
+export const openHomeLink = (id) => invoke("open_home_link", { id });
 /** The update waiting to be applied, or null. See lib/updateBanner.js. */
 export const updateReady = () => invoke("update_ready");
 export const installUpdate = () => invoke("install_update");

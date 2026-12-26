@@ -531,7 +531,7 @@ export function render(el, ctx) {
       return t;
     };
     if (draft.foreverEnabled) tiles.append(tile(ICON.scan, "Your WoW: Forever scans, shared"));
-    tiles.append(tile(ICON.ledger, "Your sales as profit on the site"));
+    tiles.append(tile(ICON.ledger, "Every sale in your Ledger on the site"));
 
     const open = button("sbtn");
     open.style.alignSelf = "flex-start";

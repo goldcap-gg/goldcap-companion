@@ -4,6 +4,12 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.35.0 (unreleased)
+
+- The window now shows your own auction house, in WoW: Forever and Retail: what sold, what came back and what was undercut while you were away, your week in gold and the lots you have up, with buttons to your Ledger, My auctions and the pages that go with them. It needs a paired account.
+- With Pro it also names what sold, for how much and on which character, and shows the week's profit.
+- It says when your free Pro is about to end, when a payment did not go through, and when an order on goldcap.gg was left half way.
+
 ## 1.34.0 (2026-12-24)
 
 - WoW: Forever: on busy auction houses the addon's prices had almost outgrown what it can read, and the week chart was the first thing to be left out. With the matching addon release (0.66.0) the same prices take a third less space, so everything fits. Older addons keep getting them as before.

@@ -124,6 +124,305 @@
   color: var(--fg-soft);
 }
 
+/* ---------- status: the player's own sales ---------- */
+
+.away {
+  margin-top: 8px;
+}
+
+.away-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+}
+
+.away-head h2 {
+  font-size: 16px;
+  line-height: 20px;
+}
+
+.away-sub {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg-muted);
+}
+
+.fact.sold {
+  color: var(--pos);
+}
+
+.fact.under {
+  color: var(--neg-text);
+}
+
+.away-sum {
+  flex: none;
+  font: 600 21px/26px var(--font-display);
+  color: var(--gold-hi);
+}
+
+.away-sum .coin-part:first-child::before {
+  content: "+";
+}
+
+/* An amount in the game's coins. */
+.coins {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.coins.loss {
+  color: var(--neg-text);
+}
+
+.coins.loss .coin-part:first-child::before {
+  content: "-";
+}
+
+.coin-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.coin {
+  flex: none;
+  width: 0.62em;
+  height: 0.62em;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, var(--c-hi) 0%, var(--c-mid) 55%, var(--c-lo) 100%);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75);
+}
+
+.coin.gold {
+  --c-hi: #fff0b0;
+  --c-mid: #f0b93a;
+  --c-lo: #8a5c10;
+}
+
+.coin.silver {
+  --c-hi: #ffffff;
+  --c-mid: #b9bfce;
+  --c-lo: #5f6678;
+}
+
+.coin.copper {
+  --c-hi: #ffd2ae;
+  --c-mid: #c8743c;
+  --c-lo: #6d3412;
+}
+
+/* What sold, in the slots of a bag. */
+.slots {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: 1px solid #000;
+  background: var(--well);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--bronze-lo);
+}
+
+.slot {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 40px;
+}
+
+.slot .wi {
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px var(--q, var(--bronze-lo));
+}
+
+.slot.q2 {
+  --q: #1eff00;
+}
+
+.slot.q3 {
+  --q: var(--rare);
+}
+
+.slot.q4 {
+  --q: var(--epic);
+}
+
+.slot-n {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  font: 600 13px/16px var(--font-display);
+  color: #fff;
+  text-shadow: 1px 1px 0 #000, -1px 1px 0 #000, 1px -1px 0 #000, -1px -1px 0 #000;
+}
+
+/* An item only Pro is told. */
+.slot.unknown {
+  filter: grayscale(1) brightness(0.62);
+}
+
+.slots-more {
+  margin-left: 2px;
+  font: 600 14px/18px var(--font-display);
+  color: var(--fg-muted);
+}
+
+.who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg-soft);
+}
+
+.who-one {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.who-name {
+  color: var(--fg-muted);
+}
+
+/* Under the unknown items of an account without Pro: what stands behind them. */
+.away-pro {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg-soft);
+}
+
+.linkbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 600 13px/18px var(--font-body);
+  color: var(--gold-hi);
+  cursor: pointer;
+}
+
+.linkbtn:hover {
+  text-decoration: underline;
+}
+
+.stats {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.stat + .stat {
+  border-left: 1px solid var(--border);
+  padding-left: 12px;
+}
+
+.stat-label,
+.stat-note {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-muted);
+}
+
+.stat-value {
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  font: 600 16px/22px var(--font-display);
+}
+
+.stat.locked .badge {
+  margin: 0;
+}
+
+.links {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.link-tile {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 54px;
+  padding: 4px 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  font: 600 12px/15px var(--font-body);
+  color: var(--gold-hi);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.link-tile:hover {
+  border-color: var(--bronze);
+  background: var(--surface-2);
+}
+
+/* What the site says about the plan, above the games: it is about the account. */
+.plan {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--brass);
+  background: var(--ember);
+  box-shadow: inset 0 0 0 1px #000, 0 0 14px rgba(245, 197, 66, 0.12);
+}
+
+.plan.quiet {
+  border-color: var(--border);
+  background: #100e19;
+  box-shadow: none;
+}
+
+.plan.bad {
+  border-color: #8c2a22;
+  background: #1a0a0c;
+  box-shadow: none;
+}
+
+.plan .rbtn,
+.plan .sbtn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.plan-title {
+  font: 600 14px/19px var(--font-display);
+  color: #f2e6c8;
+}
+
+.plan-text {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg-muted);
+}
+
 /* ---------- status: the game plates ---------- */
 
 .status-body {

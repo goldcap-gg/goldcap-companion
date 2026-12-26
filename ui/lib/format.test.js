@@ -432,10 +432,11 @@ test("gearLine: Pro says how many pieces went into the addon and when", () => {
   assert.deepEqual(gearLine(gear({ state: "kept", fetchedAt: NOW - 7200 }), true, NOW), { kind: "pro", text: "37 pieces, kept in the addon from 2 h ago" });
 });
 
-test("gearLine: while the strategy is paused, nothing but a list that came", () => {
+test("gearLine: a list that came, one that only Pro gets, and otherwise nothing", () => {
   const gear = (state) => fg({ gear: { state, items: null, writtenAt: null, fetchedAt: null } });
-  for (const state of ["notPro", "unpaired", "noList", "failed"]) assert.equal(gearLine(gear(state), true, NOW), null, state);
-  // Not asked for, paired or not, with prices or without: no line, and no link to a page that is gone.
+  assert.deepEqual(gearLine(gear("notPro"), true, NOW), { kind: "free" });
+  for (const state of ["unpaired", "noList", "failed"]) assert.equal(gearLine(gear(state), true, NOW), null, state);
+  // Not asked for, paired or not, with prices or without: no line.
   assert.equal(gearLine(fg({}), true, NOW), null);
   assert.equal(gearLine(fg({}), false, NOW), null);
   assert.equal(gearLine(fg({ crowdWrittenAt: NOW }), false, NOW), null);

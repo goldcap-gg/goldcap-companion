@@ -73,6 +73,9 @@ pub struct StatusSnapshot {
     /// The paired account's plan as goldcap.gg last named it to this pairing, `None` while it
     /// has not (unpaired, or no answer yet). Filled by `get_status` from `account::plan_store`.
     pub account_plan: Option<crate::account::Plan>,
+    /// The player's own auction house as goldcap.gg last answered it, passed on as it came;
+    /// `None` until it has. Filled by `get_status` from `home::look`.
+    pub home: Option<serde_json::Value>,
     pub games: Vec<crate::forever::GameStatus>,
     /// Who looks after the GoldCap addon in each game install; filled from the
     /// addon install's state file by `get_status`.
@@ -247,6 +250,7 @@ pub fn build(
             .map(|r| r.to_string()),
         version: env!("CARGO_PKG_VERSION").to_string(),
         account_plan: None,
+        home: None,
         games: Vec::new(),
         addons: Vec::new(),
     }

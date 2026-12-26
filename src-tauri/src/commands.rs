@@ -204,6 +204,7 @@ pub fn get_status(state: State<AppState>) -> crate::status::StatusSnapshot {
     let health = crate::health::inspect(Path::new(&config.wow_retail_path));
     let mut snapshot = crate::status::build(&config, &status, &health, crate::luafile::now_unix());
     snapshot.account_plan = crate::account::plan_for(crate::account::plan_store(), &config.companion_token);
+    snapshot.home = crate::home::look(&config.companion_token, crate::luafile::now_unix());
     if let Some(dir) = state.config_path.parent() {
         snapshot.games = crate::forever::ForeverState::load_from(&dir.join(crate::forever::STATE_FILE_NAME)).games;
         snapshot.pairing_refused = crate::status::pairing_refused(&config, &status.upload, &snapshot.games);
@@ -355,6 +356,14 @@ pub fn forever_list_url(region: &str) -> String {
         _ => "eu",
     };
     format!("https://goldcap.gg/forever/{region}/strategies")
+}
+
+/// Opens one of the links goldcap.gg sent with the player's own numbers, by its id (`home::link`).
+#[tauri::command]
+pub fn open_home_link(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+    let token = state.config.lock().unwrap_or_else(|p| p.into_inner()).companion_token.clone();
+    let url = crate::home::link(&token, &id).ok_or("This link is no longer there.")?;
+    open_in_browser(&app, &url)
 }
 
 /// Opens a page in the player's browser. On Linux a browser that is not running yet starts as

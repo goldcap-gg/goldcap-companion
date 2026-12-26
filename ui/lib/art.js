@@ -2,6 +2,8 @@
 // the end of a row. Icons are the game's own and are never shipped with the app: each one loads
 // from wow.zamimg.com, the way goldcap.gg loads them, and stays a plain tile when it cannot.
 
+import { coins, coinWords } from "./home.js";
+
 const ZAMIMG = "https://wow.zamimg.com/images/wow/icons/large/";
 
 /** Which icon stands for what, by its name on wow.zamimg.com. */
@@ -22,6 +24,10 @@ export const ICON = {
   games: "wow_token01",
   horde: "achievement_pvp_h_h",
   alliance: "achievement_pvp_a_a",
+  mail: "inv_letter_06",
+  unknown: "inv_misc_questionmark",
+  plan: "inv_misc_ornatebox",
+  planBad: "inv_misc_note_06",
 };
 
 /** A tag with a class and, optionally, its text. */
@@ -70,6 +76,22 @@ export function portrait(game, size = 44, off = false) {
   p.style.setProperty("--pt", `${size}px`);
   p.setAttribute("aria-hidden", "true");
   return p;
+}
+
+/**
+ * An amount in the game's coins: "20" and a gold coin, "14" and a silver one. Drawn, not shipped:
+ * the coins are CSS. Read aloud as words.
+ */
+export function coinsEl(copper, game = "forever", className = "") {
+  const box = el("span", `coins ${className}`.trim());
+  box.setAttribute("aria-label", coinWords(copper, game));
+  box.setAttribute("role", "img");
+  for (const c of coins(copper, game)) {
+    const one = el("span", "coin-part", c.n);
+    one.append(el("i", `coin ${c.coin}`));
+    box.append(one);
+  }
+  return box;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
