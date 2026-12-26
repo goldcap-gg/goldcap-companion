@@ -731,13 +731,14 @@ const LINKS = {
 function links(game, names) {
   return names.map((n) => ({ id: `${game}-${n}`, label: LINKS[n][0], icon: LINKS[n][1], title: LINKS[n][2], url: `https://goldcap.gg/${n}` }));
 }
+const picture = (file) => `https://render.worldofwarcraft.com/us/icons/56/${file}.jpg`;
 const soldItems = [
-  { itemId: 4306, name: "Silk Cloth", icon: "inv_fabric_silk_01", quality: 1, quantity: 60, copper: 54000 },
-  { itemId: 1210, name: "Shadowgem", icon: "inv_misc_gem_bloodstone_02", quality: 2, quantity: 3, copper: 27000 },
-  { itemId: 2949, name: "Mariner Boots", icon: "inv_boots_05", quality: 2, quantity: 1, copper: 48700 },
-  { itemId: 2771, name: "Tin Ore", icon: "inv_ore_iron_01", quality: 1, quantity: 24, copper: 31200 },
-  { itemId: 10940, name: "Strange Dust", icon: "inv_enchant_duststrange", quality: 1, quantity: 15, copper: 22500 },
-  { itemId: 2447, name: "Peacebloom", icon: "inv_misc_flower_02", quality: 1, quantity: 40, copper: 18000 },
+  { itemId: 4306, name: "Silk Cloth", icon: picture("inv_fabric_silk_01"), quality: 1, quantity: 60, copper: 54000 },
+  { itemId: 1210, name: "Shadowgem", icon: picture("inv_misc_gem_bloodstone_02"), quality: 2, quantity: 3, copper: 27000 },
+  { itemId: 2949, name: "Mariner Boots", icon: picture("inv_boots_05"), quality: 2, quantity: 1, copper: 48700 },
+  { itemId: 2771, name: "Tin Ore", icon: picture("inv_ore_iron_01"), quality: 1, quantity: 24, copper: 31200 },
+  { itemId: 10940, name: "Strange Dust", icon: picture("inv_enchant_duststrange"), quality: 1, quantity: 15, copper: 22500 },
+  { itemId: 2447, name: "Peacebloom", icon: picture("inv_misc_flower_02"), quality: 1, quantity: 40, copper: 18000 },
 ];
 const proGame = {
   away: {

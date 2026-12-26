@@ -1,6 +1,7 @@
 // The pictures every screen shares: WoW icons, game portraits, state orbs and the small marks at
 // the end of a row. Icons are the game's own and are never shipped with the app: each one loads
-// from wow.zamimg.com, the way goldcap.gg loads them, and stays a plain tile when it cannot.
+// from wow.zamimg.com by its name, or from the address goldcap.gg gave for an item's, and stays a
+// plain tile when it cannot.
 
 import { coins, coinWords } from "./home.js";
 
@@ -39,10 +40,11 @@ export function el(tag, className = "", text = null) {
 }
 
 /**
- * One WoW icon in its bronze edge, `size` px square. `extra` adds classes (`rare`, `epic`,
- * `round`). Offline, or when the name is unknown, the plain tile is all that shows.
+ * One WoW icon in its bronze edge, `size` px square, by its name or by its picture's address.
+ * `extra` adds classes (`rare`, `epic`, `round`). Offline, or when the name is unknown, the plain
+ * tile is all that shows.
  */
-export function wowIcon(name, size = 26, extra = "") {
+export function wowIcon(icon, size = 26, extra = "") {
   const tile = el("span", `wi ${extra}`.trim());
   tile.style.setProperty("--wi", `${size}px`);
   tile.setAttribute("aria-hidden", "true");
@@ -51,7 +53,7 @@ export function wowIcon(name, size = 26, extra = "") {
   img.decoding = "async";
   img.referrerPolicy = "no-referrer";
   img.addEventListener("error", () => img.remove(), { once: true });
-  img.src = `${ZAMIMG}${name}.jpg`;
+  img.src = icon.includes("/") ? icon : `${ZAMIMG}${icon}.jpg`;
   tile.append(img);
   return tile;
 }
