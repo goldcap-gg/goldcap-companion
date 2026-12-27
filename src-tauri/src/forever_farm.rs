@@ -31,6 +31,8 @@ const MAX_POINTS: usize = 400;
 const MAX_NUMBER: i64 = 999_999_999_999_999;
 const MAX_LEVEL: i64 = 255;
 const MAX_PARTY: i64 = 40;
+/// The site takes no more: 300, and what a race, a tool and an enchant add.
+const MAX_SKILL: i64 = 500;
 const MAX_CLASS_CHARS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -54,6 +56,15 @@ pub struct Kinds {
     pub mob: i64,
     pub skin: i64,
     pub node: i64,
+}
+
+/// What the player can gather with, only the professions they know.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Skills {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mining: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub herbalism: Option<i64>,
 }
 
 /// Loots at one spot of a zone's map: `x` and `y` in percent from its top left, to half a percent.
@@ -83,6 +94,8 @@ pub struct Session {
     pub level: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class: Option<Class>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Skills>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub party: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -174,6 +187,14 @@ fn kinds(t: &Table) -> Option<Kinds> {
     Some(Kinds { mob: of("m")?, skin: of("s")?, node: of("n")? })
 }
 
+/// `sk = { mining, herbalism }`; None when it says neither.
+fn skills(t: &Table) -> Option<Skills> {
+    let sk = table(t, "sk")?;
+    let of = |key: &str| opt_exact_int(&sk, key).filter(|n| (1..=MAX_SKILL).contains(n));
+    let skills = Skills { mining: of("mining"), herbalism: of("herbalism") };
+    (skills.mining.is_some() || skills.herbalism.is_some()).then_some(skills)
+}
+
 /// `["<map>:<x>:<y>:<m|s|n>:<id>"] = loots`, x and y in half percents; a bad entry is left out alone.
 /// The most looted first, then in one order.
 fn points(t: &Table) -> Vec<Point> {
@@ -221,6 +242,7 @@ fn session(t: &Table, install_id: &str, end_key: &str) -> Option<Session> {
         items: items(t),
         level: opt_exact_int(t, "lvl").filter(|l| (1..=MAX_LEVEL).contains(l)),
         class: class(t),
+        skills: skills(t),
         party: opt_exact_int(t, "party").filter(|p| (1..=MAX_PARTY).contains(p)),
         instance_id: opt_exact_int(t, "inst").filter(|i| (1..=ITEM_MAX_ID).contains(i)),
         kinds: kinds(t),
@@ -322,7 +344,7 @@ mod tests {
     const GOOD: &str = r#"{ start = 1794600000, ended = 1794603600, loots = 42, coin = 12345, lootPlayed = 3300,
         zones = { [1421] = 3000, [1422] = 300, [0] = 5, [1423] = -1 },
         items = { [2589] = { n = 30, q = 1, b = false }, [4306] = { n = 2, q = 1, b = true }, [7] = { n = 0, q = 1 }, [8] = { q = 1 }, [9] = 3 },
-        lvl = 18, class = "MAGE", party = 1, inst = 289,
+        lvl = 18, class = "MAGE", sk = { mining = 155, herbalism = 0, skinning = 3 }, party = 1, inst = 289,
         k = { m = 30, s = 12 },
         pts = { ["1421:87:40:m:3098"] = 7, ["1421:87:40:s:3098"] = 9, ["1422:0:200:n:1617"] = 1, ["1421:201:0:m:1"] = 1, ["1421:1:1:x:1"] = 1,
           ["1421:1:1:m:1:2"] = 1, ["1421:1:1:m"] = 1, ["1421:1.5:1:m:1"] = 1, ["1421:1:1:m:2"] = 0, [5] = 1 } }"#;
@@ -333,7 +355,7 @@ mod tests {
               farm = {{ ["{GUID}"] = {{ name = "Alicebank", cur = {{ start = 1794700000, loots = 1, coin = 1, lootPlayed = 1 }},
                 past = {{
                   {GOOD},
-                  {{ start = 1794500000, ended = 1794500600, loots = 3, coin = 0, lootPlayed = 600, lvl = 0, class = "mage", party = 0 }},
+                  {{ start = 1794500000, ended = 1794500600, loots = 3, coin = 0, lootPlayed = 600, lvl = 0, class = "mage", sk = {{ mining = 501, herbalism = "80" }}, party = 0 }},
                   {{ start = 1794400000, ended = 1794300000, loots = 3, coin = 0, lootPlayed = 1 }},
                   {{ start = 1794400000, ended = 1794400100, loots = -3, coin = 0, lootPlayed = 1 }},
                   {{ start = 1794400000, ended = 1794400100, loots = 3, lootPlayed = 1 }},
@@ -348,7 +370,7 @@ mod tests {
             "installId": ID, "start": 1794600000, "ended": 1794603600, "seconds": 3300, "loots": 42, "coin": 12345,
             "zones": { "1421": 3000, "1422": 300 },
             "items": [{ "id": 2589, "n": 30, "bound": false }, { "id": 4306, "n": 2, "bound": true }],
-            "level": 18, "class": "MAGE", "party": 1, "instanceId": 289,
+            "level": 18, "class": "MAGE", "skills": { "mining": 155 }, "party": 1, "instanceId": 289,
             "kinds": { "mob": 30, "skin": 12, "node": 0 },
             "points": [
                 { "map": 1421, "x": 43.5, "y": 20.0, "kind": "skin", "id": 3098, "n": 9 },
