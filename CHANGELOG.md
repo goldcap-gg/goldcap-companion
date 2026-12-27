@@ -4,7 +4,7 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
-## 1.36.0 (unreleased)
+## 1.36.0 (2026-12-27)
 
 - WoW: Forever: your farm sessions now go up with your mining and herbalism skill, so Where to farm on goldcap.gg can tell the ore and herbs you can gather from the ones you cannot yet. It needs addon 0.68.0 or newer.
 
