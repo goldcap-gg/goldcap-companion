@@ -4,6 +4,10 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.36.0 (unreleased)
+
+- WoW: Forever: your farm sessions now go up with your mining and herbalism skill, so Where to farm on goldcap.gg can tell the ore and herbs you can gather from the ones you cannot yet. It needs addon 0.68.0 or newer.
+
 ## 1.35.0 (2026-12-26)
 
 - The window now shows your own auction house, in WoW: Forever and Retail: what sold, what came back and what was undercut while you were away, your week in gold and the lots you have up, with buttons to your Ledger, My auctions and the pages that go with them. It needs a paired account.
