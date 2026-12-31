@@ -269,8 +269,8 @@ pub fn build(
 /// the game had yet to save or was not in that folder. This gives each client found there its
 /// card, and names the folder when there is none.
 ///
-/// With Retail on, a missing client is not named: every config from before Forever reads as
-/// Forever on over Retail's own folder (`config::migrate`), so it may be no choice of the player's.
+/// A client missing from Retail's own folder is not named (`Config::forever_root_is_retails`).
+/// Runs on every poll of the window, so it only lists folders and opens no save.
 pub fn fill_forever(snapshot: &mut StatusSnapshot, config: &Config) {
     use crate::games::GameKind;
     if !config.forever_enabled || snapshot.games.iter().any(|g| g.game == GameKind::Forever) {
@@ -279,10 +279,10 @@ pub fn fill_forever(snapshot: &mut StatusSnapshot, config: &Config) {
     let Some(root) = crate::games::forever_root(config) else { return };
     let folders = crate::games::forever_folders(&root);
     let shown = Some(root.to_string_lossy().into_owned());
-    if !folders.is_empty() {
+    if folders.is_empty() {
+        snapshot.forever_missing = shown.filter(|_| !config.forever_root_is_retails());
+    } else if !crate::games::any_saved(&root, &folders) {
         snapshot.forever_unsaved = shown;
-    } else if !config.retail_enabled {
-        snapshot.forever_missing = shown;
     }
     snapshot.games.extend(folders.into_iter().map(|folder| GameStatus {
         folder,
@@ -944,14 +944,31 @@ mod tests {
         assert_eq!(snap.games[0].state, crate::forever::InstallState::default());
     }
 
+    // The right folder was just found and its first sync still runs: it must not be called wrong.
+    #[test]
+    fn a_folder_goldcap_has_saved_in_is_never_called_unsaved() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = root.path().join("_forever_/WTF/Account/A/SavedVariables");
+        std::fs::create_dir_all(&saves).unwrap();
+        std::fs::write(saves.join("GoldCap.lua"), "GoldCapDB = {}").unwrap();
+        let snap = snap_of(&forever_at(root.path()));
+        assert_eq!((snap.forever_missing, snap.forever_unsaved), (None, None));
+        assert_eq!(snap.games.len(), 1);
+    }
+
     // Every config from before Forever reads as Forever on, over Retail's own folder (`migrate`).
     #[test]
     fn a_retail_player_without_forever_is_told_nothing() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("_retail_")).unwrap();
-        let config = Config { retail_enabled: true, ..forever_at(root.path()) };
+        let retail = root.path().join("_retail_").to_string_lossy().into_owned();
+        let config = Config { retail_enabled: true, wow_retail_path: retail, ..forever_at(root.path()) };
         let snap = snap_of(&config);
         assert_eq!((snap.forever_missing, snap.games.len()), (None, 0));
+        // A folder of Forever's own was the player's choice: its game gone is said beside Retail too.
+        let card = root.path().join("card");
+        let both = Config { forever_root_path: card.to_string_lossy().into_owned(), ..config };
+        assert_eq!(snap_of(&both).forever_missing, Some(both.forever_root_path.clone()));
         let off = Config { forever_enabled: false, ..forever_at(root.path()) };
         assert_eq!(snap_of(&off).forever_missing, None);
     }

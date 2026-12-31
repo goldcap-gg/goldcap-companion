@@ -313,6 +313,7 @@ export const FIXTURES = {
 
   // A Steam Deck: paired, but the game is not in the folder the Companion was given.
   "forever-only: game not in the folder": {
+    foreverRoot: "/home/deck/.local/share/Steam/steamapps/compatdata/3141592653/pfx/drive_c/Program Files (x86)/World of Warcraft",
     config: { ...configured, realmSlug: "", wowRetailPath: "", retailEnabled: false, foreverEnabled: true, foreverRootPath: "/home/deck/.local/share/Steam/steamapps/compatdata/2937465108/pfx/drive_c/Program Files (x86)/World of Warcraft" },
     status: {
       configured: true, paired: true, retailEnabled: false, foreverEnabled: true, region: "eu", realmSlug: "",
@@ -327,6 +328,7 @@ export const FIXTURES = {
 
   // The same Deck with a second copy of the game in that folder, one nobody has played.
   "forever-only: nothing saved in the folder": {
+    foreverRoot: "/home/deck/.local/share/Steam/steamapps/compatdata/3141592653/pfx/drive_c/Program Files (x86)/World of Warcraft",
     config: { ...configured, realmSlug: "", wowRetailPath: "", retailEnabled: false, foreverEnabled: true, foreverRootPath: "/home/deck/.local/share/Steam/steamapps/compatdata/2937465108/pfx/drive_c/Program Files (x86)/World of Warcraft" },
     status: {
       configured: true, paired: true, retailEnabled: false, foreverEnabled: true, region: "eu", realmSlug: "",
@@ -686,7 +688,7 @@ FIXTURES["design: first run, games"] = {
 
 FIXTURES["design: no game folder found"] = {
   ...FIXTURES["wizard: no install found"],
-  pickForeverRootError: "No World of Warcraft install found under D:\\Games. Pick the folder that holds your Forever client.",
+  pickForeverRootError: "No WoW: Forever found under D:\\Games. Pick the World of Warcraft folder that has _forever_ in it",
 };
 
 // Everything that can make the window long and the words wide, at once: the check that nothing

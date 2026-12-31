@@ -187,9 +187,13 @@ export function foreverMarketLine(g) {
   return [region, type, g.faction].filter(Boolean).join(" · ");
 }
 
-// The plate's words when the game is not in the folder the player set (`s.foreverMissing`).
-export const FOREVER_MISSING_TEXT =
-  "The game is not in this folder, so nothing gets to the addon or to goldcap.gg. Pick the World of Warcraft folder you play WoW: Forever from.";
+// The plate's words when the game is not in the folder the player set (`s.foreverMissing`). Beside
+// Retail it may be a game the player never had, so the way to turn it off is there too.
+export function foreverMissingText(s) {
+  const text =
+    "The game is not in this folder, so nothing gets to the addon or to goldcap.gg. Pick the World of Warcraft folder you play WoW: Forever from.";
+  return s.retailEnabled ? `${text} If you do not play it, untick it in Settings.` : text;
+}
 
 // Under the game's card while GoldCap has saved nothing in its folder (`s.foreverUnsaved`).
 export const FOREVER_UNSAVED_TEXT =
@@ -401,16 +405,17 @@ export function addonInstalledSince(lines, since) {
 // What ticking WoW: Forever in Settings saves when it has no folder yet: the root auto-detect
 // finds (`detect`, what the wizard offers), else the folder the player picks (`pick`). Null when
 // nothing was found and the picker was cancelled. A detection that fails falls back to the
-// picker; a pick that fails throws, so its message reaches the player. `current` is the folder
-// already set, when it is the one that does not work: finding it again is finding nothing.
-export async function foreverRootPatch(detect, pick, current = "") {
+// picker; a pick that fails throws, so its message reaches the player. Finding the folder that is
+// already set is finding nothing: the player asked because it does not work.
+export async function foreverRootPatch(detect, pick) {
   let root = "";
   try {
-    root = (await detect())?.foreverRootPath || "";
+    const found = await detect();
+    root = (!found?.foreverUnchanged && found?.foreverRootPath) || "";
   } catch {
     /* the picker still works */
   }
-  if (!root || root === current) root = (await pick()) || "";
+  if (!root) root = (await pick()) || "";
   return root ? { foreverRootPath: root, foreverEnabled: true } : null;
 }
 

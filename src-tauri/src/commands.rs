@@ -30,10 +30,13 @@ pub fn setup_complete(state: State<AppState>) -> bool {
 
 /// Backs the wizard's "Which WoW do you play?" step: Retail's exact `_retail_` folder and
 /// Forever's own root, found independently (they may sit on entirely different drives), plus
-/// whether a Classic Era install was seen under either one — see `games::detect_installs`.
-#[tauri::command]
-pub fn detect_installs() -> crate::games::GameDetection {
-    crate::games::detect_installs()
+/// whether a Classic Era install was seen under either one — see `games::detect_installs`. Off
+/// the main thread: it looks on every drive, and one that does not answer must not freeze the
+/// window.
+#[tauri::command(async)]
+pub fn detect_installs(state: State<AppState>) -> crate::games::GameDetection {
+    let current = state.config.lock().unwrap_or_else(|p| p.into_inner()).forever_root_path.clone();
+    crate::games::detect_installs(&current)
 }
 
 /// Settings' "Change…" for the WoW: Forever folder and the wizard's own "Change…"/"Choose

@@ -223,6 +223,15 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Retail is on and WoW: Forever's folder is just the one Retail sits in, which is what
+    /// `migrate` fills in for a config from before Forever: it may be no choice of the player's.
+    pub fn forever_root_is_retails(&self) -> bool {
+        self.retail_enabled
+            && Path::new(&derive_wow_root_path(&self.wow_retail_path)) == Path::new(self.forever_root_path.trim())
+    }
+}
+
 /// `forever_root_path` derivable from a `_retail_` path: its parent, or empty when the path
 /// doesn't look like one. Used by `migrate` as the last-resort fallback for a config old enough
 /// to predate even the shared `wowRootPath` this branch first introduced — see `migrate`.

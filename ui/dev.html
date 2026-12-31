@@ -104,6 +104,7 @@
             delay({
               retailPath: f.detectedPath ?? "",
               foreverRootPath: f.foreverRoot ?? "",
+              foreverUnchanged: Boolean(f.foreverRoot) && f.foreverRoot === f.config.foreverRootPath,
               classicEraFound: f.classicEraFound ?? false,
             }),
           pickForeverRoot: () => (f.pickForeverRootError ? Promise.reject(f.pickForeverRootError) : delay(f.foreverRoot ?? "")),

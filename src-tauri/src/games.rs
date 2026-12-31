@@ -69,9 +69,29 @@ pub fn picked_forever_root(picked: &Path) -> Option<PathBuf> {
         .then_some(root)
 }
 
-/// The WoW: Forever game folders under `root`, played or not (`detect_games`).
+/// The names WoW: Forever installs under: the live client's and the beta's.
+fn is_forever_folder(name: &str) -> bool {
+    name.eq_ignore_ascii_case("_forever_") || name.eq_ignore_ascii_case("_classic_beta_")
+}
+
+/// The WoW: Forever game folders under `root` by name alone, played or not. Opens no file, so the
+/// Status screen can ask on every poll.
 pub fn forever_folders(root: &Path) -> Vec<String> {
-    detect_games(root).into_iter().filter(|g| g.kind == DetectedKind::Forever).map(|g| g.folder).collect()
+    let mut folders: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| is_forever_folder(name))
+        .collect();
+    folders.sort();
+    folders
+}
+
+/// Whether GoldCap has saved in any of `folders` under `root`, whatever the save says.
+pub fn any_saved(root: &Path, folders: &[String]) -> bool {
+    folders.iter().any(|f| !crate::savedvars::saved_variables_paths(&root.join(f)).is_empty())
 }
 
 /// WoW: Forever's own root: exactly `config.forever_root_path`, the way `sync_once` (sync.rs)
@@ -105,22 +125,23 @@ pub fn detect_forever_root() -> String {
 /// adding Battle.net to Steam again makes a new prefix, and a copy nobody plays never brings a
 /// scan.
 fn best_forever_root(candidates: Vec<PathBuf>) -> Option<PathBuf> {
-    candidates
+    // A game folder and its parent are often both listed: each root is read once.
+    let roots = candidates.into_iter().map(normalize_root_candidate).collect();
+    crate::config::dedupe_candidates(roots, cfg!(windows))
         .into_iter()
-        .map(normalize_root_candidate)
-        .filter(|c| !forever_folders(c).is_empty())
+        .filter_map(|root| {
+            // When GoldCap last saved in a WoW: Forever there. Retail's own files stay closed.
+            let saved = discover(&root, Some(&root.join("_retail_")))
+                .into_iter()
+                .filter(|g| g.kind == GameKind::Forever)
+                .flat_map(|g| g.saved_vars)
+                .filter_map(|f| std::fs::metadata(f).ok()?.modified().ok())
+                .max();
+            (saved.is_some() || !forever_folders(&root).is_empty()).then_some((saved, root))
+        })
         .rev() // `max_by_key` keeps the last of equals
-        .max_by_key(|c| last_forever_save(c))
-}
-
-/// When GoldCap last saved in a WoW: Forever under `root`; `None` when it never has.
-fn last_forever_save(root: &Path) -> Option<std::time::SystemTime> {
-    discover(root, None)
-        .into_iter()
-        .filter(|g| g.kind == GameKind::Forever)
-        .flat_map(|g| g.saved_vars)
-        .filter_map(|f| std::fs::metadata(f).ok()?.modified().ok())
-        .max()
+        .max_by_key(|(saved, _)| *saved)
+        .map(|(_, root)| root)
 }
 
 /// What the wizard's "Which WoW do you play?" step (and Settings' auto-detect) offer up front,
@@ -132,10 +153,14 @@ fn last_forever_save(root: &Path) -> Option<std::time::SystemTime> {
 pub struct GameDetection {
     pub retail_path: String,
     pub forever_root_path: String,
+    /// `forever_root_path` is the folder already set, however either is spelled (a link, another
+    /// case).
+    pub forever_unchanged: bool,
     pub classic_era_found: bool,
 }
 
-pub fn detect_installs() -> GameDetection {
+/// `current_forever`: the WoW: Forever folder set now, empty when none is.
+pub fn detect_installs(current_forever: &str) -> GameDetection {
     let retail_path = crate::config::detect_wow_retail_path();
     let forever_root_path = detect_forever_root();
 
@@ -155,7 +180,8 @@ pub fn detect_installs() -> GameDetection {
         .iter()
         .any(|r| detect_games(r).iter().any(|g| g.kind == DetectedKind::ClassicEra));
 
-    GameDetection { retail_path, forever_root_path, classic_era_found }
+    let forever_unchanged = same_dir(Path::new(&forever_root_path), Path::new(current_forever.trim()));
+    GameDetection { retail_path, forever_root_path, forever_unchanged, classic_era_found }
 }
 
 /// What the wizard's "Which WoW do you play?" step offers for one game folder under the WoW
@@ -217,8 +243,7 @@ pub fn detect_games(root: &Path) -> Vec<DetectedGame> {
             } else if folder.eq_ignore_ascii_case("_classic_era_") {
                 DetectedKind::ClassicEra
             } else if passport_forever.contains(&folder)
-                || folder.eq_ignore_ascii_case("_forever_")
-                || folder.eq_ignore_ascii_case("_classic_beta_")
+                || is_forever_folder(&folder)
             {
                 DetectedKind::Forever
             } else {

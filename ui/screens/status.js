@@ -19,7 +19,7 @@ import {
   addonCard,
   hasPro,
   PRO_BADGE_TITLE,
-  FOREVER_MISSING_TEXT,
+  foreverMissingText,
   FOREVER_UNSAVED_TEXT,
   foreverRootPatch,
 } from "../lib/format.js";
@@ -274,14 +274,14 @@ export function render(root, ctx) {
     const part = el("div", "addon-part");
     const find = el("button", "sbtn", "Find WoW: Forever");
     find.type = "button";
-    find.addEventListener("click", () => findForever(find, folder));
+    find.addEventListener("click", () => findForever(find));
     part.append(el("p", "mono path-text", folder), el("p", "hint", text), find);
     return part;
   }
 
-  function foreverMissingPlate(folder) {
+  function foreverMissingPlate(s) {
     const plate = el("section", "plate");
-    plate.append(plateHead("forever", "WoW: Forever", "", null), foreverFolderPart(folder, FOREVER_MISSING_TEXT));
+    plate.append(plateHead("forever", "WoW: Forever", "", null), foreverFolderPart(s.foreverMissing, foreverMissingText(s)));
     return plate;
   }
 
@@ -373,7 +373,7 @@ export function render(root, ctx) {
       const own = i === 0 ? gameParts(s.home, "forever", now, openLink) : [];
       plates.push(foreverPlate(g, s, byFolder, now, own));
     });
-    if (s.foreverMissing) plates.push(foreverMissingPlate(s.foreverMissing));
+    if (s.foreverMissing) plates.push(foreverMissingPlate(s));
     if (s.retailEnabled) plates.push(retailPlate(s, retailAddon, now));
     for (const c of byFolder.values()) plates.push(addonPlate(c, "forever"));
     if (!s.retailEnabled && retailAddon) plates.push(addonPlate(retailAddon, "retail"));
@@ -425,13 +425,16 @@ export function render(root, ctx) {
   }
 
   // What a tick in Settings does: the folder auto-detect finds, else the one the player picks.
-  // `current` is the folder that does not work.
-  async function findForever(button, current) {
+  // Leaving the screen while the picker is open drops the pick, as Settings does with its own.
+  async function findForever(button) {
     button.disabled = true;
     try {
-      const patch = await foreverRootPatch(ctx.api.detectInstalls, ctx.api.pickForeverRoot, current);
+      const patch = await foreverRootPatch(ctx.api.detectInstalls, ctx.api.pickForeverRoot);
+      if (disposed) return;
       if (patch) {
         await ctx.api.saveConfig({ ...(await ctx.api.getConfig()), ...patch });
+        // The addon goes in there now, not at its next scheduled look; its line says how it went.
+        ctx.api.addonCheckNow().catch(() => {});
         await ctx.api.syncNow();
       }
       if (disposed) return;
