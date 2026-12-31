@@ -38,9 +38,9 @@ pub fn detect_installs() -> crate::games::GameDetection {
 
 /// Settings' "Change…" for the WoW: Forever folder and the wizard's own "Change…"/"Choose
 /// folder…" for it: a native folder picker, accepting any folder that actually holds a WoW game
-/// folder (`_retail_`, `_forever_`, …), or such a game folder itself, which stands for its parent
-/// (`games::picked_forever_root`) — unlike `pick_wow_path`, it does not require `_retail_`
-/// specifically, since Forever's own client folder name isn't fixed.
+/// folder other than Retail or Classic Era, or such a game folder itself, which stands for its
+/// parent (`games::picked_forever_root`). The name is not required to be `_forever_`, since
+/// Forever's own client folder name isn't fixed.
 #[tauri::command]
 pub async fn pick_forever_root(app: AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
@@ -57,7 +57,7 @@ pub async fn pick_forever_root(app: AppHandle) -> Result<Option<String>, String>
     match crate::games::picked_forever_root(&path) {
         Some(root) => Ok(Some(root.to_string_lossy().into_owned())),
         None => Err(format!(
-            "No World of Warcraft install found under {}. Pick the folder that holds your Forever client",
+            "No WoW: Forever found under {}. Pick the World of Warcraft folder that has _forever_ in it",
             path.display()
         )),
     }
@@ -208,6 +208,7 @@ pub fn get_status(state: State<AppState>) -> crate::status::StatusSnapshot {
     if let Some(dir) = state.config_path.parent() {
         snapshot.games = crate::forever::ForeverState::load_from(&dir.join(crate::forever::STATE_FILE_NAME)).games;
         snapshot.pairing_refused = crate::status::pairing_refused(&config, &status.upload, &snapshot.games);
+        crate::status::fill_forever(&mut snapshot, &config);
         snapshot.addons = crate::addon_install::AddonState::load_from(&dir.join(crate::addon_install::STATE_FILE_NAME))
             .lines
             .into_values()

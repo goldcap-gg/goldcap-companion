@@ -311,6 +311,20 @@ export const FIXTURES = {
     },
   },
 
+  // A Steam Deck: paired, but the game is not in the folder the Companion was given.
+  "forever-only: game not in the folder": {
+    config: { ...configured, realmSlug: "", wowRetailPath: "", retailEnabled: false, foreverEnabled: true, foreverRootPath: "/home/deck/.local/share/Steam/steamapps/compatdata/2937465108/pfx/drive_c/Program Files (x86)/World of Warcraft" },
+    status: {
+      configured: true, paired: true, retailEnabled: false, foreverEnabled: true, region: "eu", realmSlug: "",
+      syncing: false, nextTickAt: NOW + 780, intervalMinutes: 30, version: "1.36.0",
+      prices: stage("notConnected", null, "Retail is off"),
+      addon: stage("notConnected", null, "Retail is off"),
+      ledger: stage("notConnected", null, "Retail is off"),
+      games: [],
+      foreverMissing: "/home/deck/.local/share/Steam/steamapps/compatdata/2937465108/pfx/drive_c/Program Files (x86)/World of Warcraft",
+    },
+  },
+
   // Paired and scanning, but the addon wrote the scan without a realm: the card says why it was
   // not sent instead of waiting for a first scan.
   "forever-only: scan not sent (no realm)": {

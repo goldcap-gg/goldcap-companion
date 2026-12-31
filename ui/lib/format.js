@@ -73,6 +73,7 @@ export function statusHero(s) {
     const broken = STAGES.find((k) => s[k]?.state === "broken");
     if (broken) return { state: "broken", title: BROKEN_PHRASE[broken] };
   }
+  if (s.foreverMissing) return { state: "broken", title: "WoW: Forever was not found" };
   if (games.some((g) => g.skipped)) return { state: "broken", title: "Your last WoW: Forever scan was not sent" };
   if (s.retailEnabled) {
     const idle = STAGES.find((k) => s[k]?.state === "notConnected");
@@ -185,6 +186,10 @@ export function foreverMarketLine(g) {
   const type = beta ? "Beta" : RULESET_NAMES[foreverRuleset(g.realm)] ?? g.realm;
   return [region, type, g.faction].filter(Boolean).join(" · ");
 }
+
+// The plate's words when the game is not in the folder the player set (`s.foreverMissing`).
+export const FOREVER_MISSING_TEXT =
+  "The game is not in this folder, so nothing gets to the addon or to goldcap.gg. Pick the World of Warcraft folder you play WoW: Forever from.";
 
 // The region a market's key starts with ("eu-..."), for links to its pages on goldcap.gg.
 export function foreverRegion(g) {

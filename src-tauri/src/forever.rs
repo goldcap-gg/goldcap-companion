@@ -1180,6 +1180,16 @@ pub async fn sync_forever_at_root(
     let games = crate::games::discover(root, retail_dir.as_deref());
     let token = config.companion_token.trim().to_string();
 
+    // Said in the log too: a player who sends it shows which of the two it is.
+    if !games.iter().any(|g| g.kind == GameKind::Forever) {
+        let folders = crate::games::forever_folders(root);
+        logger.info(&if folders.is_empty() {
+            format!("forever: no WoW: Forever client under {}", root.display())
+        } else {
+            format!("forever: {} under {} has no GoldCap save yet", folders.join(", "), root.display())
+        });
+    }
+
     // Never had a Forever install, and none exists now: behave exactly like 1.13.0 — no
     // forever.json is ever created, and the Status screen has no games list to show
     // (fix round 1 I1). A machine that once had one keeps its history even if that install is

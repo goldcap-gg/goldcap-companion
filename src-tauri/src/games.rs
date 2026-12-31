@@ -58,10 +58,20 @@ fn normalize_root_candidate(c: PathBuf) -> PathBuf {
 }
 
 /// The Forever root for a folder the player picked (`pick_forever_root`): the folder itself when
-/// it holds a game folder, its parent when it is one (`…/_forever_`). None when neither is.
+/// it holds a game folder, its parent when it is one (`…/_forever_`). None when neither is, and
+/// when Retail or Classic Era is all it holds: saved as Forever's, that folder would never bring
+/// a scan. A folder name no rule here knows is taken, it may be a client that has not run yet.
 pub fn picked_forever_root(picked: &Path) -> Option<PathBuf> {
     let root = normalize_root_candidate(picked.to_path_buf());
-    has_game_folder(&root).then_some(root)
+    detect_games(&root)
+        .iter()
+        .any(|g| matches!(g.kind, DetectedKind::Forever | DetectedKind::Other))
+        .then_some(root)
+}
+
+/// The WoW: Forever game folders under `root`, played or not (`detect_games`).
+pub fn forever_folders(root: &Path) -> Vec<String> {
+    detect_games(root).into_iter().filter(|g| g.kind == DetectedKind::Forever).map(|g| g.folder).collect()
 }
 
 /// WoW: Forever's own root: exactly `config.forever_root_path`, the way `sync_once` (sync.rs)
@@ -489,6 +499,19 @@ mod tests {
         let named = r.join("_games_");
         fs::create_dir_all(named.join("_forever_")).unwrap();
         assert_eq!(picked_forever_root(&named), Some(named.clone()));
+        fs::remove_dir_all(&r).ok();
+    }
+
+    #[test]
+    fn a_picked_folder_with_retail_alone_is_no_forever_root() {
+        let r = root("picked-retail-only");
+        fs::create_dir_all(r.join("_retail_")).unwrap();
+        fs::create_dir_all(r.join("_classic_era_")).unwrap();
+        assert_eq!(picked_forever_root(&r), None);
+        assert_eq!(picked_forever_root(&r.join("_retail_")), None);
+        // A game folder no rule here knows may be a Forever client that has not run yet.
+        fs::create_dir_all(r.join("_new_")).unwrap();
+        assert_eq!(picked_forever_root(&r), Some(r.clone()));
         fs::remove_dir_all(&r).ok();
     }
 

@@ -340,6 +340,12 @@ test("statusHero: unpaired, everyone's prices in the addon is working, not a req
   assert.equal(statusHero(snap({ ...unpaired, games: [fg({ lastScanAt: NOW })] })).title, "Waiting for prices for your auction house");
 });
 
+test("statusHero: a folder without WoW: Forever in it is broken, not waiting for a scan", () => {
+  const s = snap({ foreverMissing: "/home/deck/Games/World of Warcraft" });
+  assert.deepEqual(statusHero(s), { state: "broken", title: "WoW: Forever was not found" });
+  assert.equal(statusHero({ ...s, pairingRefused: true }).title, "Pairing refused");
+});
+
 test("statusHero: a refused pairing comes first and is named as one", () => {
   const s = snap({ retailEnabled: true, pairingRefused: true, prices: { state: "broken", at: null, detail: "x", error: null } });
   assert.deepEqual(statusHero(s), { state: "broken", title: "Pairing refused" });

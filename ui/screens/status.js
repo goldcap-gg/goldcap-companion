@@ -19,6 +19,8 @@ import {
   addonCard,
   hasPro,
   PRO_BADGE_TITLE,
+  FOREVER_MISSING_TEXT,
+  foreverRootPatch,
 } from "../lib/format.js";
 import { brandMarkSvg } from "../lib/brandMark.js";
 import { ICON, el, wowIcon, addonIcon, portrait, glyph, orb, outIcon } from "../lib/art.js";
@@ -264,6 +266,18 @@ export function render(root, ctx) {
     return plate;
   }
 
+  // The game is not in the folder the player set: which folder, and the button that finds it.
+  function foreverMissingPlate(folder) {
+    const plate = el("section", "plate");
+    const part = el("div", "addon-part");
+    const find = el("button", "sbtn", "Find WoW: Forever");
+    find.type = "button";
+    find.addEventListener("click", () => findForever(find));
+    part.append(el("p", "mono path-text", folder), el("p", "hint", FOREVER_MISSING_TEXT), find);
+    plate.append(plateHead("forever", "WoW: Forever", "", null), part);
+    return plate;
+  }
+
   function retailPlate(s, addon, now) {
     const plate = el("section", "plate");
     const headEl = plateHead("retail", "Retail", retailWhere(s), null);
@@ -352,6 +366,7 @@ export function render(root, ctx) {
       const own = i === 0 ? gameParts(s.home, "forever", now, openLink) : [];
       plates.push(foreverPlate(g, s, byFolder, now, own));
     });
+    if (s.foreverMissing) plates.push(foreverMissingPlate(s.foreverMissing));
     if (s.retailEnabled) plates.push(retailPlate(s, retailAddon, now));
     for (const c of byFolder.values()) plates.push(addonPlate(c, "forever"));
     if (!s.retailEnabled && retailAddon) plates.push(addonPlate(retailAddon, "retail"));
@@ -395,6 +410,25 @@ export function render(root, ctx) {
       await ctx.api.syncNow();
       if (disposed) return;
       setTimeout(refresh, 1200);
+    } catch (e) {
+      if (disposed) return;
+      ctx.toast(String(e), true);
+      button.disabled = false;
+    }
+  }
+
+  // What a tick in Settings does: the folder auto-detect finds, else the one the player picks.
+  async function findForever(button) {
+    button.disabled = true;
+    try {
+      const patch = await foreverRootPatch(ctx.api.detectInstalls, ctx.api.pickForeverRoot);
+      if (patch) {
+        await ctx.api.saveConfig({ ...(await ctx.api.getConfig()), ...patch });
+        await ctx.api.syncNow();
+      }
+      if (disposed) return;
+      button.disabled = false;
+      if (patch) setTimeout(refresh, 1200);
     } catch (e) {
       if (disposed) return;
       ctx.toast(String(e), true);

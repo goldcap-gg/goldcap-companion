@@ -77,6 +77,9 @@ pub struct StatusSnapshot {
     /// `None` until it has. Filled by `get_status` from `home::look`.
     pub home: Option<serde_json::Value>,
     pub games: Vec<crate::forever::GameStatus>,
+    /// The WoW: Forever folder the player set, when the game is not in it. Filled by
+    /// `fill_forever`.
+    pub forever_missing: Option<String>,
     /// Who looks after the GoldCap addon in each game install; filled from the
     /// addon install's state file by `get_status`.
     pub addons: Vec<crate::addon_install::AddonLine>,
@@ -252,8 +255,33 @@ pub fn build(
         account_plan: None,
         home: None,
         games: Vec::new(),
+        forever_missing: None,
         addons: Vec::new(),
     }
+}
+
+/// `games` lists the installs whose GoldCap has saved something. Before that, a WoW: Forever that
+/// is on had no card at all, so the window waited for a first scan with nothing under it, whether
+/// the game had yet to save or was not in that folder. This gives each client found there its
+/// card, and names the folder when there is none.
+///
+/// With Retail on, a missing client is not named: every config from before Forever reads as
+/// Forever on over Retail's own folder (`config::migrate`), so it may be no choice of the player's.
+pub fn fill_forever(snapshot: &mut StatusSnapshot, config: &Config) {
+    use crate::games::GameKind;
+    if !config.forever_enabled || snapshot.games.iter().any(|g| g.game == GameKind::Forever) {
+        return;
+    }
+    let Some(root) = crate::games::forever_root(config) else { return };
+    let folders = crate::games::forever_folders(&root);
+    if folders.is_empty() && !config.retail_enabled {
+        snapshot.forever_missing = Some(root.to_string_lossy().into_owned());
+    }
+    snapshot.games.extend(folders.into_iter().map(|folder| GameStatus {
+        folder,
+        game: GameKind::Forever,
+        state: Default::default(),
+    }));
 }
 
 /// Paired, and goldcap.gg refused the token on its last try: the Retail ledger upload (while
@@ -863,5 +891,58 @@ mod tests {
         assert_eq!(snap.addon.state, StageHealth::NotConnected);
         assert_eq!(snap.ledger.state, StageHealth::NotConnected);
         assert!(snap.prices.detail.contains("off"));
+    }
+
+    fn forever_at(root: &std::path::Path) -> Config {
+        Config {
+            forever_enabled: true,
+            forever_root_path: root.to_string_lossy().into_owned(),
+            companion_token: "tok".into(),
+            ..Config::default()
+        }
+    }
+
+    fn snap_of(config: &Config) -> StatusSnapshot {
+        let mut snap = build(config, &SyncStatus::default(), &GameHealth::default(), NOW);
+        fill_forever(&mut snap, config);
+        snap
+    }
+
+    // A Steam Deck, 31.12.2026: paired, "Waiting for your first scan" for as long as it ran, and
+    // nothing under it. The window has to say the game is not where it looks.
+    #[test]
+    fn a_forever_folder_without_the_game_is_named() {
+        let root = tempfile::tempdir().unwrap();
+        let config = forever_at(root.path());
+        std::fs::create_dir_all(root.path().join("_retail_")).unwrap();
+        let snap = snap_of(&config);
+        assert_eq!(snap.forever_missing.as_deref(), Some(config.forever_root_path.as_str()));
+        assert!(snap.games.is_empty());
+        // Gone altogether: a card taken out, a prefix made anew.
+        let gone = forever_at(&root.path().join("gone"));
+        assert_eq!(snap_of(&gone).forever_missing.as_deref(), Some(gone.forever_root_path.as_str()));
+    }
+
+    #[test]
+    fn a_forever_client_that_has_saved_nothing_yet_still_gets_its_card() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("_forever_")).unwrap();
+        let snap = snap_of(&forever_at(root.path()));
+        assert_eq!(snap.forever_missing, None);
+        assert_eq!(snap.games.len(), 1);
+        assert_eq!((snap.games[0].folder.as_str(), snap.games[0].game), ("_forever_", crate::games::GameKind::Forever));
+        assert_eq!(snap.games[0].state, crate::forever::InstallState::default());
+    }
+
+    // Every config from before Forever reads as Forever on, over Retail's own folder (`migrate`).
+    #[test]
+    fn a_retail_player_without_forever_is_told_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("_retail_")).unwrap();
+        let config = Config { retail_enabled: true, ..forever_at(root.path()) };
+        let snap = snap_of(&config);
+        assert_eq!((snap.forever_missing, snap.games.len()), (None, 0));
+        let off = Config { forever_enabled: false, ..forever_at(root.path()) };
+        assert_eq!(snap_of(&off).forever_missing, None);
     }
 }
