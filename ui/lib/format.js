@@ -191,6 +191,10 @@ export function foreverMarketLine(g) {
 export const FOREVER_MISSING_TEXT =
   "The game is not in this folder, so nothing gets to the addon or to goldcap.gg. Pick the World of Warcraft folder you play WoW: Forever from.";
 
+// Under the game's card while GoldCap has saved nothing in its folder (`s.foreverUnsaved`).
+export const FOREVER_UNSAVED_TEXT =
+  "GoldCap has not saved anything in this folder yet. If you have already scanned and typed /reload, the game you play is in another folder.";
+
 // The region a market's key starts with ("eu-..."), for links to its pages on goldcap.gg.
 export function foreverRegion(g) {
   const first = String(g.market ?? "").split("-")[0].toLowerCase();
@@ -397,15 +401,16 @@ export function addonInstalledSince(lines, since) {
 // What ticking WoW: Forever in Settings saves when it has no folder yet: the root auto-detect
 // finds (`detect`, what the wizard offers), else the folder the player picks (`pick`). Null when
 // nothing was found and the picker was cancelled. A detection that fails falls back to the
-// picker; a pick that fails throws, so its message reaches the player.
-export async function foreverRootPatch(detect, pick) {
+// picker; a pick that fails throws, so its message reaches the player. `current` is the folder
+// already set, when it is the one that does not work: finding it again is finding nothing.
+export async function foreverRootPatch(detect, pick, current = "") {
   let root = "";
   try {
     root = (await detect())?.foreverRootPath || "";
   } catch {
     /* the picker still works */
   }
-  if (!root) root = (await pick()) || "";
+  if (!root || root === current) root = (await pick()) || "";
   return root ? { foreverRootPath: root, foreverEnabled: true } : null;
 }
 

@@ -285,6 +285,13 @@ test("foreverRootPatch: the picker opens only when detection finds nothing or fa
   );
 });
 
+test("foreverRootPatch: finding the folder that is already set opens the picker", async () => {
+  const detect = async () => ({ foreverRootPath: "/wow" });
+  const picked = { foreverRootPath: "/picked", foreverEnabled: true };
+  assert.deepEqual(await foreverRootPatch(detect, async () => "/picked", "/wow"), picked);
+  assert.deepEqual(await foreverRootPatch(detect, async () => "/picked", "/old"), { foreverRootPath: "/wow", foreverEnabled: true });
+});
+
 test("addonCard: no card when the companion does not manage the addon", () => {
   assert.equal(addonCard(line({ kind: "off" }), NOW), null);
 });

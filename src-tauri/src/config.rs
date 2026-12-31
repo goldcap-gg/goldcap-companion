@@ -732,6 +732,10 @@ pub fn wine_prefix_candidates(home: &Path, wineprefix: Option<&Path>) -> Vec<Pat
     ] {
         candidates.extend(subdirs(&bottles));
     }
+    // Heroic: a prefix per game, in `default` or beside it.
+    for heroic in [home.join("Games/Heroic/Prefixes"), home.join("Games/Heroic/Prefixes/default")] {
+        candidates.extend(subdirs(&heroic));
+    }
     // Battle.net added to Steam as a non-Steam game runs in a Proton prefix: compatdata/<id>/pfx.
     // The Snap is the Steam that Ubuntu's App Center installs.
     for steam in [
@@ -740,12 +744,15 @@ pub fn wine_prefix_candidates(home: &Path, wineprefix: Option<&Path>) -> Vec<Pat
         home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
         home.join("snap/steam/common/.local/share/Steam"),
     ] {
-        candidates.extend(subdirs(&steam.join("steamapps/compatdata")).into_iter().map(|d| d.join("pfx")));
+        for library in steam_libraries(&steam) {
+            candidates.extend(subdirs(&library.join("steamapps/compatdata")));
+        }
     }
     candidates.extend(subdirs(&home.join("Faugus")));
 
     let mut out: Vec<PathBuf> = Vec::new();
-    for prefix in candidates {
+    // Proton keeps the prefix one folder deeper, in `pfx`.
+    for prefix in candidates.into_iter().flat_map(|dir| [dir.join("pfx"), dir]) {
         if !prefix.join("drive_c").is_dir() {
             continue;
         }
@@ -755,6 +762,19 @@ pub fn wine_prefix_candidates(home: &Path, wineprefix: Option<&Path>) -> Vec<Pat
         }
     }
     out
+}
+
+/// The folders one Steam keeps its games in: its own, then every library its list names, such as
+/// the SD card of a Steam Deck.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
+    let list = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
+    let named = list.lines().filter_map(|line| {
+        // `"path"    "/run/media/deck/card"`
+        let mut quoted = line.split('"').skip(1).step_by(2);
+        (quoted.next() == Some("path")).then(|| quoted.next())?.map(PathBuf::from)
+    });
+    std::iter::once(steam.to_path_buf()).chain(named).collect()
 }
 
 /// Every folder directly inside `dir`, sorted so the search order never depends on the order the
@@ -1591,6 +1611,43 @@ mod tests {
                 home.join(".local/share/Steam/steamapps/compatdata/2851239845/pfx"),
                 home.join("snap/steam/common/.local/share/Steam/steamapps/compatdata/3141592653/pfx"),
                 home.join("Faugus/battlenet"),
+            ]
+        );
+    }
+
+    // A Steam Deck with a library on its SD card, as Steam's own list of libraries names it.
+    #[test]
+    fn a_steam_library_on_another_drive_is_searched_too() {
+        let (_tmp, home) = fake_home(
+            &["card/steamapps/compatdata/42/pfx", ".local/share/Steam/steamapps/compatdata/7/pfx"],
+            &[],
+        );
+        let steam = home.join(".local/share/Steam");
+        let list = format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t\t\"label\"\t\t\"\"\n\t}}\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
+            steam.display(),
+            home.join("card").display()
+        );
+        fs::write(steam.join("steamapps/libraryfolders.vdf"), list).unwrap();
+        assert_eq!(
+            wine_prefix_candidates(&home, None),
+            vec![steam.join("steamapps/compatdata/7/pfx"), home.join("card/steamapps/compatdata/42/pfx")]
+        );
+    }
+
+    // Heroic keeps a prefix per game, under `default` or beside it, and with Proton the drive is
+    // one folder deeper.
+    #[test]
+    fn heroic_prefixes_are_found_with_wine_and_with_proton() {
+        let (_tmp, home) = fake_home(
+            &["Games/Heroic/Prefixes/Battle.net", "Games/Heroic/Prefixes/default/Battle.net/pfx"],
+            &[],
+        );
+        assert_eq!(
+            wine_prefix_candidates(&home, None),
+            vec![
+                home.join("Games/Heroic/Prefixes/Battle.net"),
+                home.join("Games/Heroic/Prefixes/default/Battle.net/pfx"),
             ]
         );
     }

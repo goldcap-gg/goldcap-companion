@@ -20,6 +20,7 @@ import {
   hasPro,
   PRO_BADGE_TITLE,
   FOREVER_MISSING_TEXT,
+  FOREVER_UNSAVED_TEXT,
   foreverRootPatch,
 } from "../lib/format.js";
 import { brandMarkSvg } from "../lib/brandMark.js";
@@ -250,6 +251,8 @@ export function render(root, ctx) {
     const reload = foreverReloadLine(g);
     if (reload) plate.append(el("p", "quiet-line", reload));
 
+    if (s.foreverUnsaved) plate.append(foreverFolderPart(s.foreverUnsaved, FOREVER_UNSAVED_TEXT));
+
     // Not paired: everyone's prices still come and the player's own scans stay home. Said, with
     // the way to share them.
     const pairText = foreverPairLine(g, s.paired);
@@ -266,15 +269,19 @@ export function render(root, ctx) {
     return plate;
   }
 
-  // The game is not in the folder the player set: which folder, and the button that finds it.
-  function foreverMissingPlate(folder) {
-    const plate = el("section", "plate");
+  // The folder the player set, what is wrong with it, and the button that finds the right one.
+  function foreverFolderPart(folder, text) {
     const part = el("div", "addon-part");
     const find = el("button", "sbtn", "Find WoW: Forever");
     find.type = "button";
-    find.addEventListener("click", () => findForever(find));
-    part.append(el("p", "mono path-text", folder), el("p", "hint", FOREVER_MISSING_TEXT), find);
-    plate.append(plateHead("forever", "WoW: Forever", "", null), part);
+    find.addEventListener("click", () => findForever(find, folder));
+    part.append(el("p", "mono path-text", folder), el("p", "hint", text), find);
+    return part;
+  }
+
+  function foreverMissingPlate(folder) {
+    const plate = el("section", "plate");
+    plate.append(plateHead("forever", "WoW: Forever", "", null), foreverFolderPart(folder, FOREVER_MISSING_TEXT));
     return plate;
   }
 
@@ -418,10 +425,11 @@ export function render(root, ctx) {
   }
 
   // What a tick in Settings does: the folder auto-detect finds, else the one the player picks.
-  async function findForever(button) {
+  // `current` is the folder that does not work.
+  async function findForever(button, current) {
     button.disabled = true;
     try {
-      const patch = await foreverRootPatch(ctx.api.detectInstalls, ctx.api.pickForeverRoot);
+      const patch = await foreverRootPatch(ctx.api.detectInstalls, ctx.api.pickForeverRoot, current);
       if (patch) {
         await ctx.api.saveConfig({ ...(await ctx.api.getConfig()), ...patch });
         await ctx.api.syncNow();

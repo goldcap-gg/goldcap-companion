@@ -80,6 +80,9 @@ pub struct StatusSnapshot {
     /// The WoW: Forever folder the player set, when the game is not in it. Filled by
     /// `fill_forever`.
     pub forever_missing: Option<String>,
+    /// That folder when the game is in it, but GoldCap has saved nothing there yet: a copy nobody
+    /// has played, or the wrong one of two. Filled by `fill_forever`.
+    pub forever_unsaved: Option<String>,
     /// Who looks after the GoldCap addon in each game install; filled from the
     /// addon install's state file by `get_status`.
     pub addons: Vec<crate::addon_install::AddonLine>,
@@ -256,6 +259,7 @@ pub fn build(
         home: None,
         games: Vec::new(),
         forever_missing: None,
+        forever_unsaved: None,
         addons: Vec::new(),
     }
 }
@@ -274,8 +278,11 @@ pub fn fill_forever(snapshot: &mut StatusSnapshot, config: &Config) {
     }
     let Some(root) = crate::games::forever_root(config) else { return };
     let folders = crate::games::forever_folders(&root);
-    if folders.is_empty() && !config.retail_enabled {
-        snapshot.forever_missing = Some(root.to_string_lossy().into_owned());
+    let shown = Some(root.to_string_lossy().into_owned());
+    if !folders.is_empty() {
+        snapshot.forever_unsaved = shown;
+    } else if !config.retail_enabled {
+        snapshot.forever_missing = shown;
     }
     snapshot.games.extend(folders.into_iter().map(|folder| GameStatus {
         folder,
@@ -917,6 +924,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("_retail_")).unwrap();
         let snap = snap_of(&config);
         assert_eq!(snap.forever_missing.as_deref(), Some(config.forever_root_path.as_str()));
+        assert_eq!(snap.forever_unsaved, None);
         assert!(snap.games.is_empty());
         // Gone altogether: a card taken out, a prefix made anew.
         let gone = forever_at(&root.path().join("gone"));
@@ -927,8 +935,10 @@ mod tests {
     fn a_forever_client_that_has_saved_nothing_yet_still_gets_its_card() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("_forever_")).unwrap();
-        let snap = snap_of(&forever_at(root.path()));
+        let config = forever_at(root.path());
+        let snap = snap_of(&config);
         assert_eq!(snap.forever_missing, None);
+        assert_eq!(snap.forever_unsaved.as_deref(), Some(config.forever_root_path.as_str()));
         assert_eq!(snap.games.len(), 1);
         assert_eq!((snap.games[0].folder.as_str(), snap.games[0].game), ("_forever_", crate::games::GameKind::Forever));
         assert_eq!(snap.games[0].state, crate::forever::InstallState::default());
