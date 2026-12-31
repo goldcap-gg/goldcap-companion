@@ -4,6 +4,14 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.36.1 (2026-12-31)
+
+- WoW: Forever: with more than one copy of the game on your computer, the Companion now finds the one you play, not the first one it comes across. A second copy is common on a Steam Deck.
+- On Linux and Steam Deck the Companion also looks for the game in Steam libraries on an SD card or another drive, and in Heroic.
+- WoW: Forever: when the game is not in the folder the Companion was given, or GoldCap has saved nothing there yet, the window now shows that folder and has a button to find the right one. Before, it said "Waiting for your first scan" for as long as it ran.
+- WoW: Forever: the card is there before the first scan too, with what to do next: open the auction house, then type /reload.
+- Picking a folder with only Retail in it as your WoW: Forever folder now tells you the game is not there.
+
 ## 1.36.0 (2026-12-27)
 
 - WoW: Forever: your farm sessions now go up with your mining and herbalism skill, so Where to farm on goldcap.gg can tell the ore and herbs you can gather from the ones you cannot yet. It needs addon 0.68.0 or newer.

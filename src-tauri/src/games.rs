@@ -58,10 +58,40 @@ fn normalize_root_candidate(c: PathBuf) -> PathBuf {
 }
 
 /// The Forever root for a folder the player picked (`pick_forever_root`): the folder itself when
-/// it holds a game folder, its parent when it is one (`…/_forever_`). None when neither is.
+/// it holds a game folder, its parent when it is one (`…/_forever_`). None when neither is, and
+/// when Retail or Classic Era is all it holds: saved as Forever's, that folder would never bring
+/// a scan. A folder name no rule here knows is taken, it may be a client that has not run yet.
 pub fn picked_forever_root(picked: &Path) -> Option<PathBuf> {
     let root = normalize_root_candidate(picked.to_path_buf());
-    has_game_folder(&root).then_some(root)
+    detect_games(&root)
+        .iter()
+        .any(|g| matches!(g.kind, DetectedKind::Forever | DetectedKind::Other))
+        .then_some(root)
+}
+
+/// The names WoW: Forever installs under: the live client's and the beta's.
+fn is_forever_folder(name: &str) -> bool {
+    name.eq_ignore_ascii_case("_forever_") || name.eq_ignore_ascii_case("_classic_beta_")
+}
+
+/// The WoW: Forever game folders under `root` by name alone, played or not. Opens no file, so the
+/// Status screen can ask on every poll.
+pub fn forever_folders(root: &Path) -> Vec<String> {
+    let mut folders: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| is_forever_folder(name))
+        .collect();
+    folders.sort();
+    folders
+}
+
+/// Whether GoldCap has saved in any of `folders` under `root`, whatever the save says.
+pub fn any_saved(root: &Path, folders: &[String]) -> bool {
+    folders.iter().any(|f| !crate::savedvars::saved_variables_paths(&root.join(f)).is_empty())
 }
 
 /// WoW: Forever's own root: exactly `config.forever_root_path`, the way `sync_once` (sync.rs)
@@ -82,20 +112,36 @@ pub fn forever_root(config: &Config) -> Option<PathBuf> {
 /// step and Settings' "Change…"/"Detect" for Forever — the same candidates `detect_wow_retail_path`
 /// walks for Retail, but classified independently: a candidate qualifies the moment it holds a
 /// `_forever_` or `_classic_beta_` folder or any folder carrying a Forever passport (see
-/// `detect_games`), even when it holds no `_retail_` at all. Usable before any `Config` exists.
-/// Empty string when nothing is found.
+/// `detect_games`), even when it holds no `_retail_` at all. With several, the copy that is played
+/// (`best_forever_root`). Usable before any `Config` exists. Empty string when nothing is found.
 pub fn detect_forever_root() -> String {
-    first_forever_root(crate::config::wow_base_candidates())
+    best_forever_root(crate::config::wow_base_candidates())
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
-/// `detect_forever_root` without the machine's own candidate list.
-fn first_forever_root(candidates: Vec<PathBuf>) -> Option<PathBuf> {
-    candidates
+/// `detect_forever_root` without the machine's own candidate list: of the roots that hold the
+/// game, the one GoldCap saved in last, else the first. A second copy is common on Linux, where
+/// adding Battle.net to Steam again makes a new prefix, and a copy nobody plays never brings a
+/// scan.
+fn best_forever_root(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    // A game folder and its parent are often both listed: each root is read once.
+    let roots = candidates.into_iter().map(normalize_root_candidate).collect();
+    crate::config::dedupe_candidates(roots, cfg!(windows))
         .into_iter()
-        .map(normalize_root_candidate)
-        .find(|c| detect_games(c).iter().any(|g| g.kind == DetectedKind::Forever))
+        .filter_map(|root| {
+            // When GoldCap last saved in a WoW: Forever there. Retail's own files stay closed.
+            let saved = discover(&root, Some(&root.join("_retail_")))
+                .into_iter()
+                .filter(|g| g.kind == GameKind::Forever)
+                .flat_map(|g| g.saved_vars)
+                .filter_map(|f| std::fs::metadata(f).ok()?.modified().ok())
+                .max();
+            (saved.is_some() || !forever_folders(&root).is_empty()).then_some((saved, root))
+        })
+        .rev() // `max_by_key` keeps the last of equals
+        .max_by_key(|(saved, _)| *saved)
+        .map(|(_, root)| root)
 }
 
 /// What the wizard's "Which WoW do you play?" step (and Settings' auto-detect) offer up front,
@@ -107,10 +153,14 @@ fn first_forever_root(candidates: Vec<PathBuf>) -> Option<PathBuf> {
 pub struct GameDetection {
     pub retail_path: String,
     pub forever_root_path: String,
+    /// `forever_root_path` is the folder already set, however either is spelled (a link, another
+    /// case).
+    pub forever_unchanged: bool,
     pub classic_era_found: bool,
 }
 
-pub fn detect_installs() -> GameDetection {
+/// `current_forever`: the WoW: Forever folder set now, empty when none is.
+pub fn detect_installs(current_forever: &str) -> GameDetection {
     let retail_path = crate::config::detect_wow_retail_path();
     let forever_root_path = detect_forever_root();
 
@@ -130,7 +180,8 @@ pub fn detect_installs() -> GameDetection {
         .iter()
         .any(|r| detect_games(r).iter().any(|g| g.kind == DetectedKind::ClassicEra));
 
-    GameDetection { retail_path, forever_root_path, classic_era_found }
+    let forever_unchanged = same_dir(Path::new(&forever_root_path), Path::new(current_forever.trim()));
+    GameDetection { retail_path, forever_root_path, forever_unchanged, classic_era_found }
 }
 
 /// What the wizard's "Which WoW do you play?" step offers for one game folder under the WoW
@@ -192,8 +243,7 @@ pub fn detect_games(root: &Path) -> Vec<DetectedGame> {
             } else if folder.eq_ignore_ascii_case("_classic_era_") {
                 DetectedKind::ClassicEra
             } else if passport_forever.contains(&folder)
-                || folder.eq_ignore_ascii_case("_forever_")
-                || folder.eq_ignore_ascii_case("_classic_beta_")
+                || is_forever_folder(&folder)
             {
                 DetectedKind::Forever
             } else {
@@ -469,10 +519,31 @@ mod tests {
         fs::create_dir_all(r.join("_retail_")).unwrap();
         fs::create_dir_all(r.join("_forever_")).unwrap();
         let missing = r.join("not-here");
-        assert_eq!(first_forever_root(vec![missing, r.clone()]), Some(r.clone()));
+        assert_eq!(best_forever_root(vec![missing, r.clone()]), Some(r.clone()));
         // A candidate that names a game folder itself stands for its parent.
-        assert_eq!(first_forever_root(vec![r.join("_retail_")]), Some(r.clone()));
-        assert_eq!(first_forever_root(vec![r.join("_forever_")]), Some(r.clone()));
+        assert_eq!(best_forever_root(vec![r.join("_retail_")]), Some(r.clone()));
+        assert_eq!(best_forever_root(vec![r.join("_forever_")]), Some(r.clone()));
+        fs::remove_dir_all(&r).ok();
+    }
+
+    // Two prefixes on a Steam Deck: the first one listed holds a copy that was never played.
+    #[test]
+    fn the_forever_root_is_the_copy_that_is_played_not_the_first_one_found() {
+        let r = root("first-root-played");
+        let (unplayed, old, played) = (r.join("a"), r.join("b"), r.join("c"));
+        fs::create_dir_all(unplayed.join("_forever_")).unwrap();
+        saved(&old, "_forever_", "A", FOREVER);
+        saved(&played, "_forever_", "A", FOREVER);
+        let save = old.join("_forever_/WTF/Account/A/SavedVariables/GoldCap.lua");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        fs::File::options().write(true).open(save).unwrap().set_modified(long_ago).unwrap();
+        let all = vec![unplayed.clone(), old.clone(), played.clone()];
+        assert_eq!(best_forever_root(all), Some(played));
+        assert_eq!(best_forever_root(vec![unplayed.clone(), old.clone()]), Some(old));
+        // None played: the first one found, as ever.
+        let other = r.join("d");
+        fs::create_dir_all(other.join("_forever_")).unwrap();
+        assert_eq!(best_forever_root(vec![unplayed.clone(), other]), Some(unplayed));
         fs::remove_dir_all(&r).ok();
     }
 
@@ -493,11 +564,24 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_folder_with_retail_alone_is_no_forever_root() {
+        let r = root("picked-retail-only");
+        fs::create_dir_all(r.join("_retail_")).unwrap();
+        fs::create_dir_all(r.join("_classic_era_")).unwrap();
+        assert_eq!(picked_forever_root(&r), None);
+        assert_eq!(picked_forever_root(&r.join("_retail_")), None);
+        // A game folder no rule here knows may be a Forever client that has not run yet.
+        fs::create_dir_all(r.join("_new_")).unwrap();
+        assert_eq!(picked_forever_root(&r), Some(r.clone()));
+        fs::remove_dir_all(&r).ok();
+    }
+
+    #[test]
     fn a_retail_only_root_is_no_forever_root() {
         let r = root("first-root-retail-only");
         saved(&r, "_retail_", "A", RETAIL);
         fs::create_dir_all(r.join("_ptr_")).unwrap();
-        assert_eq!(first_forever_root(vec![r.clone(), r.join("_retail_")]), None);
+        assert_eq!(best_forever_root(vec![r.clone(), r.join("_retail_")]), None);
         let kinds: Vec<DetectedKind> = detect_games(&r).iter().map(|g| g.kind).collect();
         assert_eq!(kinds, vec![DetectedKind::Other, DetectedKind::Retail]);
         fs::remove_dir_all(&r).ok();

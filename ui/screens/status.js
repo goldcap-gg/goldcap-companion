@@ -19,6 +19,9 @@ import {
   addonCard,
   hasPro,
   PRO_BADGE_TITLE,
+  foreverMissingText,
+  FOREVER_UNSAVED_TEXT,
+  foreverRootPatch,
 } from "../lib/format.js";
 import { brandMarkSvg } from "../lib/brandMark.js";
 import { ICON, el, wowIcon, addonIcon, portrait, glyph, orb, outIcon } from "../lib/art.js";
@@ -248,6 +251,8 @@ export function render(root, ctx) {
     const reload = foreverReloadLine(g);
     if (reload) plate.append(el("p", "quiet-line", reload));
 
+    if (s.foreverUnsaved) plate.append(foreverFolderPart(s.foreverUnsaved, FOREVER_UNSAVED_TEXT));
+
     // Not paired: everyone's prices still come and the player's own scans stay home. Said, with
     // the way to share them.
     const pairText = foreverPairLine(g, s.paired);
@@ -261,6 +266,22 @@ export function render(root, ctx) {
     }
 
     placeAddon(plate, headEl, c, takeOver);
+    return plate;
+  }
+
+  // The folder the player set, what is wrong with it, and the button that finds the right one.
+  function foreverFolderPart(folder, text) {
+    const part = el("div", "addon-part");
+    const find = el("button", "sbtn", "Find WoW: Forever");
+    find.type = "button";
+    find.addEventListener("click", () => findForever(find));
+    part.append(el("p", "mono path-text", folder), el("p", "hint", text), find);
+    return part;
+  }
+
+  function foreverMissingPlate(s) {
+    const plate = el("section", "plate");
+    plate.append(plateHead("forever", "WoW: Forever", "", null), foreverFolderPart(s.foreverMissing, foreverMissingText(s)));
     return plate;
   }
 
@@ -352,6 +373,7 @@ export function render(root, ctx) {
       const own = i === 0 ? gameParts(s.home, "forever", now, openLink) : [];
       plates.push(foreverPlate(g, s, byFolder, now, own));
     });
+    if (s.foreverMissing) plates.push(foreverMissingPlate(s));
     if (s.retailEnabled) plates.push(retailPlate(s, retailAddon, now));
     for (const c of byFolder.values()) plates.push(addonPlate(c, "forever"));
     if (!s.retailEnabled && retailAddon) plates.push(addonPlate(retailAddon, "retail"));
@@ -395,6 +417,29 @@ export function render(root, ctx) {
       await ctx.api.syncNow();
       if (disposed) return;
       setTimeout(refresh, 1200);
+    } catch (e) {
+      if (disposed) return;
+      ctx.toast(String(e), true);
+      button.disabled = false;
+    }
+  }
+
+  // What a tick in Settings does: the folder auto-detect finds, else the one the player picks.
+  // Leaving the screen while the picker is open drops the pick, as Settings does with its own.
+  async function findForever(button) {
+    button.disabled = true;
+    try {
+      const patch = await foreverRootPatch(ctx.api.detectInstalls, ctx.api.pickForeverRoot);
+      if (disposed) return;
+      if (patch) {
+        await ctx.api.saveConfig({ ...(await ctx.api.getConfig()), ...patch });
+        // The addon goes in there now, not at its next scheduled look; its line says how it went.
+        ctx.api.addonCheckNow().catch(() => {});
+        await ctx.api.syncNow();
+      }
+      if (disposed) return;
+      button.disabled = false;
+      if (patch) setTimeout(refresh, 1200);
     } catch (e) {
       if (disposed) return;
       ctx.toast(String(e), true);

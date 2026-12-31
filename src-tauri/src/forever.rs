@@ -1180,6 +1180,19 @@ pub async fn sync_forever_at_root(
     let games = crate::games::discover(root, retail_dir.as_deref());
     let token = config.companion_token.trim().to_string();
 
+    // Said in the log too: a player who sends it shows which of the three it is.
+    if !games.iter().any(|g| g.kind == GameKind::Forever) {
+        let folders = crate::games::forever_folders(root);
+        let (names, root_shown) = (folders.join(", "), root.display());
+        if !folders.is_empty() && crate::games::any_saved(root, &folders) {
+            logger.info(&format!("forever: the GoldCap save in {names} under {root_shown} does not name its game"));
+        } else if !folders.is_empty() {
+            logger.info(&format!("forever: {names} under {root_shown} has no GoldCap save yet"));
+        } else if !config.forever_root_is_retails() {
+            logger.info(&format!("forever: no WoW: Forever client under {root_shown}"));
+        }
+    }
+
     // Never had a Forever install, and none exists now: behave exactly like 1.13.0 — no
     // forever.json is ever created, and the Status screen has no games list to show
     // (fix round 1 I1). A machine that once had one keeps its history even if that install is
@@ -2599,6 +2612,7 @@ pub(crate) mod tests {
         put(&root, "_retail_", r#"GoldCapDB = { client = { interface = 120100, build = "12.1.0.69933" }, ledger = {} }"#);
         let before = files_under(&root);
         let config = crate::config::Config {
+            retail_enabled: true,
             wow_retail_path: root.join("_retail_").to_string_lossy().into_owned(),
             forever_root_path: root.to_string_lossy().into_owned(),
             companion_token: "tok".into(),
@@ -2611,8 +2625,7 @@ pub(crate) mod tests {
         assert_eq!(state.sent.len(), 0);
         // No Forever install ever seen: no games list either, exactly like 1.13.0 (fix round 1 I1).
         assert!(state.games.is_empty(), "{:?}", state.games);
-        let after: Vec<String> = files_under(&root).into_iter().filter(|p| !p.contains("/logs/")).collect();
-        assert_eq!(after, before, "nothing new under the WoW root, including no forever.json");
+        assert_eq!(files_under(&root), before, "nothing new under the WoW root: no forever.json, and no word in the log");
         assert!(!root.join("_retail_/Interface/AddOns/GoldCap_AppData").exists());
         std::fs::remove_dir_all(&root).ok();
     }

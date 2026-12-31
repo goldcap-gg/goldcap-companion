@@ -285,6 +285,11 @@ test("foreverRootPatch: the picker opens only when detection finds nothing or fa
   );
 });
 
+test("foreverRootPatch: finding the folder that is already set opens the picker", async () => {
+  const detect = async () => ({ foreverRootPath: "/wow", foreverUnchanged: true });
+  assert.deepEqual(await foreverRootPatch(detect, async () => "/picked"), { foreverRootPath: "/picked", foreverEnabled: true });
+});
+
 test("addonCard: no card when the companion does not manage the addon", () => {
   assert.equal(addonCard(line({ kind: "off" }), NOW), null);
 });
@@ -338,6 +343,12 @@ test("statusHero: unpaired, everyone's prices in the addon is working, not a req
   assert.equal(statusHero(snap({ ...unpaired, games: [fg({})] })).title, "Waiting for your first scan");
   assert.equal(statusHero(snap({ ...unpaired, games: [fg({ lastScanAt: NOW, crowdWrittenAt: NOW })] })).title, "Everything works");
   assert.equal(statusHero(snap({ ...unpaired, games: [fg({ lastScanAt: NOW })] })).title, "Waiting for prices for your auction house");
+});
+
+test("statusHero: a folder without WoW: Forever in it is broken, not waiting for a scan", () => {
+  const s = snap({ foreverMissing: "/home/deck/Games/World of Warcraft" });
+  assert.deepEqual(statusHero(s), { state: "broken", title: "WoW: Forever was not found" });
+  assert.equal(statusHero({ ...s, pairingRefused: true }).title, "Pairing refused");
 });
 
 test("statusHero: a refused pairing comes first and is named as one", () => {
