@@ -54,6 +54,16 @@ pub fn data_format(addon_dir: &Path) -> u16 {
         .unwrap_or(FIRST_DATA_FORMAT)
 }
 
+/// Whether the addon in `addon_dir` looks through the prices of several auction houses for its
+/// character's own (`foreverOthers`), as its Forever TOC says it (`## X-GoldCap-Markets: 1`).
+/// Nothing is fetched or written for one that does not.
+pub fn reads_other_markets(addon_dir: &Path) -> bool {
+    std::fs::read_to_string(addon_dir.join("GoldCap_Camelot.toc"))
+        .ok()
+        .and_then(|text| toc_field(&text, "X-GoldCap-Markets", |v| v.trim().parse::<u16>().ok()))
+        .is_some_and(|v| v >= 1)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum FolderState {
     Missing,
@@ -253,6 +263,17 @@ mod tests {
         assert_eq!(toc_version(t.path()), Some(v(0, 22, 0)));
         toc(t.path(), "GoldCap.toc", "addon-v0.21.0");
         assert_eq!(toc_version(t.path()), Some(v(0, 21, 0)));
+    }
+
+    #[test]
+    fn several_markets_go_only_to_an_addon_whose_forever_toc_says_so() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(!reads_other_markets(t.path()), "no addon");
+        fs::write(t.path().join("GoldCap.toc"), "## X-GoldCap-Markets: 1\n").unwrap();
+        for (line, reads) in [("", false), ("## X-GoldCap-Markets: 1\r", true), ("## X-GoldCap-Markets: 0", false), ("## X-GoldCap-Markets: yes", false)] {
+            fs::write(t.path().join("GoldCap_Camelot.toc"), format!("## Interface: 16001\n{line}\n## Title: GoldCap\n")).unwrap();
+            assert_eq!(reads_other_markets(t.path()), reads, "{line:?}");
+        }
     }
 
     #[test]

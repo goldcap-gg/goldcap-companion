@@ -553,10 +553,36 @@ async fn learn_market(
     }
 }
 
+/// How many auction houses' prices an install is given: the last one scanned and two more.
+pub const MARKETS_KEPT: usize = 3;
+/// A market not scanned for this long is no longer written.
+pub const MARKET_KEEP_SECS: i64 = 14 * 24 * 3600;
+/// The prices beside the last market's are asked for on the scheduled sync (every 30 minutes), not
+/// on every /reload in between.
+pub const OTHER_MARKETS_EVERY_SECS: i64 = 25 * 60;
+/// After an ask that brought nothing, the next one waits this long.
+pub const OTHER_MARKETS_RETRY_SECS: i64 = 5 * 60;
+/// All of a tick's asks for them together: nothing else syncs meanwhile.
+const OTHER_MARKETS_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A market a scan of this install was filed under, and when its newest scan was made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedMarket {
+    pub market: String,
+    pub at: i64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct InstallState {
     pub market: Option<String>,
+    /// The markets scanned here, newest first: a player of both factions, or of two realms, gets
+    /// the prices of each (`other_markets`).
+    pub markets: Vec<ScannedMarket>,
+    /// The form (`addon_folder::data_format`) of the prices in the file, when it was written for an
+    /// addon that looks through several markets': what `read_back` may take from it.
+    pub file_format: Option<u16>,
     /// The fold `market` was looked up for (`learn_market`); `None` when `market` came from an
     /// upload answer, which always wins, or there is none.
     pub market_lookup: Option<MarketKey>,
@@ -799,6 +825,29 @@ pub const CROWD_MAX_AGE_SECS: i64 = 72 * 3600;
 /// The site builds at most 2,000,000 characters (plan 2a Task 9).
 pub const CROWD_MAX_BYTES: usize = 4 * 1024 * 1024;
 
+impl InstallState {
+    /// A scan made at `at` was filed under `market`.
+    fn scanned(&mut self, market: &str, at: i64) {
+        match self.markets.iter_mut().find(|m| m.market == market) {
+            Some(m) => m.at = m.at.max(at),
+            None => self.markets.push(ScannedMarket { market: market.to_string(), at }),
+        }
+        self.markets.sort_by_key(|m| std::cmp::Reverse(m.at));
+        // One more than is written: `market`, the last one sent, need not be the newest scan.
+        self.markets.truncate(MARKETS_KEPT + 1);
+    }
+
+    /// The markets whose prices go beside the last one's (`market`), newest scan first.
+    fn other_markets(&self, now: i64) -> Vec<String> {
+        self.markets
+            .iter()
+            .filter(|m| Some(&m.market) != self.market.as_ref() && now - m.at <= MARKET_KEEP_SECS)
+            .take(MARKETS_KEPT - usize::from(self.market.is_some()))
+            .map(|m| m.market.clone())
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CrowdSummary {
     pub items: u32,
@@ -813,6 +862,8 @@ pub struct KeptCrowd {
     pub body: String,
     pub etag: Option<String>,
     pub summary: CrowdSummary,
+    /// When the site last sent this body or answered 304 for it.
+    pub checked_at: i64,
 }
 
 /// `GCF1;<slug>;<regionId>;<realm>;<faction>;<ts>;I:…` for exactly this market, with items.
@@ -843,7 +894,61 @@ fn gcf1_realm(body: &str) -> Option<String> {
     (!r.is_empty() && r.chars().count() <= 64 && !has_control_char(r)).then(|| r.to_string())
 }
 
-/// Kept Forever payloads, by install dir, for the life of the process.
+/// Where an install's kept prices and gear list of one market are.
+fn kept_key(install: &str, market: &str) -> String {
+    format!("{install}\n{market}")
+}
+
+/// Drops what is kept for the install's markets but `markets`.
+fn keep_only<T>(store: &std::sync::Mutex<std::collections::HashMap<String, T>>, install: &str, markets: &[&str]) {
+    store.lock().unwrap_or_else(|p| p.into_inner()).retain(|key, _| match key.split_once('\n') {
+        Some((i, market)) => i != install || markets.contains(&market),
+        None => true,
+    });
+}
+
+/// One market's prices for the addon: everyone's, and the Pro gear list after them while both fit
+/// what the addon reads. The flag says whether the list went in.
+fn with_gear(market: &str, body: &str, gear: Option<&str>, logger: &crate::logging::Logger) -> (String, bool) {
+    match gear {
+        Some(g) if body.len() + 1 + g.len() <= FOREVER_STRING_MAX_BYTES => (format!("{body};{g}"), true),
+        Some(g) => {
+            logger.error(&format!(
+                "forever gear {market}: not written, {} + 1 + {} bytes is over the addon's {FOREVER_STRING_MAX_BYTES}",
+                body.len(),
+                g.len()
+            ));
+            (body.to_string(), false)
+        }
+        None => (body.to_string(), false),
+    }
+}
+
+/// What the addon gets of `markets` from what is kept, without asking the site; a market with
+/// nothing kept, or only prices too old to write, is left out.
+fn kept_strings(
+    store: &std::sync::Mutex<std::collections::HashMap<String, KeptCrowd>>,
+    install: &str,
+    markets: &[String],
+    format: u16,
+    token: &str,
+    logger: &crate::logging::Logger,
+    now: i64,
+) -> Vec<String> {
+    let crowds = store.lock().unwrap_or_else(|p| p.into_inner());
+    let gears = kept_gear_store().lock().unwrap_or_else(|p| p.into_inner());
+    markets
+        .iter()
+        .filter_map(|market| {
+            let key = kept_key(install, market);
+            let crowd = crowds.get(&key).filter(|k| k.format <= format && now - k.summary.ts <= CROWD_MAX_AGE_SECS)?;
+            let gear = gears.get(&key).filter(|g| !token.is_empty() && g.token == token && now - g.fetched_at <= GEAR_KEEP_SECS);
+            Some(with_gear(market, &crowd.body, gear.map(|g| g.body.as_str()), logger).0)
+        })
+        .collect()
+}
+
+/// Kept Forever payloads, by install dir and market (`kept_key`), for the life of the process.
 pub fn kept_crowd_store() -> &'static std::sync::Mutex<std::collections::HashMap<String, KeptCrowd>> {
     static KEPT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, KeptCrowd>>> = std::sync::OnceLock::new();
     KEPT.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
@@ -884,13 +989,13 @@ pub async fn refresh_crowd_at(
         crate::region::fetch_capped(request, std::time::Duration::from_secs(60), etag.as_deref()).await;
     let kept = match fetched {
         Ok(crate::region::Fetched::Fresh { body, etag }) => match summarize_gcf1(&body, slug) {
-            Ok(summary) => Some(KeptCrowd { slug: slug.to_string(), format, body, etag, summary }),
+            Ok(summary) => Some(KeptCrowd { slug: slug.to_string(), format, body, etag, summary, checked_at: now }),
             Err(e) => {
                 logger.error(&format!("forever prices {slug}: {e}"));
                 previous
             }
         },
-        Ok(crate::region::Fetched::NotModified) => previous,
+        Ok(crate::region::Fetched::NotModified) => previous.map(|k| KeptCrowd { checked_at: now, ..k }),
         Err(e) => {
             logger.error(&format!("forever prices {slug} failed: {e}"));
             previous
@@ -983,7 +1088,7 @@ pub fn gear_pieces(body: &str) -> u32 {
     body.matches(',').count() as u32
 }
 
-/// Kept gear lists, by install dir, for the life of the process.
+/// Kept gear lists, by install dir and market (`kept_key`), for the life of the process.
 pub fn kept_gear_store() -> &'static std::sync::Mutex<std::collections::HashMap<String, KeptGear>> {
     static KEPT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, KeptGear>>> = std::sync::OnceLock::new();
     KEPT.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
@@ -1178,6 +1283,7 @@ pub async fn sync_forever_at_root(
     let retail = config.wow_retail_path.trim();
     let retail_dir = (!retail.is_empty()).then(|| std::path::PathBuf::from(retail));
     let games = crate::games::discover(root, retail_dir.as_deref());
+    let mut pending: Vec<OthersDue> = Vec::new();
     let token = config.companion_token.trim().to_string();
 
     // Said in the log too: a player who sends it shows which of the three it is.
@@ -1212,6 +1318,13 @@ pub async fn sync_forever_at_root(
                 entry.refused_token = None;
             }
             entry.scan_waits = false;
+            // A Companion from before `markets` knew one market: kept as the first of them, before
+            // this tick's scans can put another in its place.
+            if entry.markets.is_empty() {
+                if let (Some(market), Some(at)) = (entry.market.clone(), entry.last_scan_at) {
+                    entry.scanned(&market, at);
+                }
+            }
         }
         // The max Forever interface seen, not whichever file happened to parse last (read_dir
         // order is arbitrary) — otherwise a second, older account can regress the TOC and make
@@ -1318,8 +1431,9 @@ pub async fn sync_forever_at_root(
                     entry.unauthorized = false;
                     entry.refused_token = None;
                     entry.sent_items = Some(up.fold.items.len() as u32);
-                    if market.is_some() {
-                        entry.market = market;
+                    if let Some(market) = market {
+                        entry.scanned(&market, up.fold.at);
+                        entry.market = Some(market);
                         entry.market_lookup = None;
                         entry.realm = realm;
                         entry.faction = up.fold.faction.clone();
@@ -1577,47 +1691,56 @@ pub async fn sync_forever_at_root(
         if skipped.is_some() || state.installs.contains_key(&key) {
             state.installs.entry(key.clone()).or_default().skipped = skipped;
         }
-        if let Some((_, fold_key)) = &newest_key {
+        if let Some((at, fold_key)) = &newest_key {
             let entry = state.installs.entry(key.clone()).or_default();
             learn_market(client, base, entry, &key, fold_key, logger).await;
+            if let Some(market) = entry.market.clone().filter(|_| entry.market_lookup.as_ref() == Some(fold_key)) {
+                entry.scanned(&market, *at);
+            }
         }
         let market = state.installs.get(&key).and_then(|e| e.market.clone());
+        let addon = game.dir.join("Interface").join("AddOns").join("GoldCap");
+        let format = crate::addon_folder::data_format(&addon);
+        // The player's other auction houses, for an addon that looks through them. What is kept of
+        // them is written with the last one's; what is due is asked for only after that file is out.
+        let several = crate::addon_folder::reads_other_markets(&addon);
+        let others = match state.installs.get(&key) {
+            Some(entry) if several => entry.other_markets(now),
+            _ => Vec::new(),
+        };
+        let wanted: Vec<&str> = market.iter().chain(&others).map(String::as_str).collect();
+        keep_only(store, &key, &wanted);
+        keep_only(kept_gear_store(), &key, &wanted);
+        keep_only(others_asked(), &key, &wanted);
+        let data_dir = crate::luafile::addon_dir(&game.dir);
+        if several && state.installs.get(&key).is_some_and(|e| e.file_format == Some(format)) {
+            read_back(store, &key, &data_dir.join(crate::luafile::LUA_FILE_NAME), &wanted, format);
+        }
         let crowd = match &market {
-            Some(slug) => {
-                let format = crate::addon_folder::data_format(&game.dir.join("Interface").join("AddOns").join("GoldCap"));
-                refresh_crowd_at(client, base, store, &key, slug, format, logger, now).await
-            }
+            Some(slug) => refresh_crowd_at(client, base, store, &kept_key(&key, slug), slug, format, logger, now).await,
             None => None,
         };
         // The Pro gear list goes after everyone's prices and never alone: asked for only while
         // signed in and while the crowd body is written, and forgotten otherwise.
         let gear = match (&market, &crowd) {
             (Some(slug), Some(_)) if !token.is_empty() => {
-                Some(refresh_gear_at(client, base, kept_gear_store(), &key, slug, &token, logger, now).await)
+                Some(refresh_gear_at(client, base, kept_gear_store(), &kept_key(&key, slug), slug, &token, logger, now).await)
             }
             _ => {
-                kept_gear_store().lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+                if let Some(slug) = &market {
+                    kept_gear_store().lock().unwrap_or_else(|p| p.into_inner()).remove(&kept_key(&key, slug));
+                }
                 None
             }
         };
         // Whether the list rode in the prices string this tick: only then does the card count it.
-        let mut gear_carried = false;
-        let forever_string = match (&crowd, gear.as_ref().and_then(|g| g.body.as_ref())) {
-            (Some((body, _)), Some(g)) if body.len() + 1 + g.len() <= FOREVER_STRING_MAX_BYTES => {
-                gear_carried = true;
-                Some(format!("{body};{g}"))
+        let (forever_string, gear_carried) = match &crowd {
+            Some((body, _)) => {
+                let gear_body = gear.as_ref().and_then(|g| g.body.as_deref());
+                let (text, carried) = with_gear(market.as_deref().unwrap_or(""), body, gear_body, logger);
+                (Some(text), carried)
             }
-            (Some((body, _)), Some(g)) => {
-                logger.error(&format!(
-                    "forever gear {}: not written, {} + 1 + {} bytes is over the addon's {FOREVER_STRING_MAX_BYTES}",
-                    market.as_deref().unwrap_or(""),
-                    body.len(),
-                    g.len()
-                ));
-                Some(body.clone())
-            }
-            (Some((body, _)), None) => Some(body.clone()),
-            (None, _) => None,
+            None => (None, false),
         };
         // A scan the game named no realm in, filed by its server: the market's own prices name
         // the realm, for the card and the addon's scan result.
@@ -1646,6 +1769,7 @@ pub async fn sync_forever_at_root(
         // /reload" — the addon only prints that while `foreverUpload == true` (fix round 1 M8).
         let can_upload = !token.is_empty() && !entry.unauthorized;
         let has_crowd = crowd.is_some();
+        let scan_waits = entry.scan_waits;
         let impacts: Vec<ScanImpact> = game
             .saved_vars
             .iter()
@@ -1655,17 +1779,16 @@ pub async fn sync_forever_at_root(
         // only from this install's Forever saves.
         let transfers = crate::savedvars::unclaimed_transfers(&game.saved_vars, crate::savedvars::is_forever_file);
         let open_lots = if can_upload { crate::open_lots::kept(&key, &token) } else { Vec::new() };
-        let written = match crate::luafile::write_forever_app_data(
-            &crate::luafile::addon_dir(&game.dir),
-            interface,
-            forever_string.as_deref(),
-            can_upload,
-            &impacts,
-            &transfers,
-            &open_lots,
-            now,
-        ) {
+        let beside = crate::luafile::OtherMarkets {
+            prices: kept_strings(store, &key, &others, format, &token, logger, now),
+            none_for: newest_key
+                .filter(|(_, fold)| forever_string.is_none() && !scan_waits && !fold.realm.is_empty())
+                .map(|(_, fold)| (fold.realm, fold.faction)),
+        };
+        let file = ForeverFile { dir: data_dir, interface, forever_string, uploads: can_upload, impacts, transfers, open_lots };
+        let written = match file.write(&beside, now) {
             Ok(()) => {
+                state.installs.entry(key.clone()).or_default().file_format = several.then_some(format);
                 if has_crowd {
                     state.installs.entry(key.clone()).or_default().crowd_written_at = Some(now);
                 }
@@ -1691,7 +1814,7 @@ pub async fn sync_forever_at_root(
         // What the addon carries, apart from its write time: when it changes after the game last
         // saved (a /reload or logout), a running game has not loaded it yet.
         if written {
-            let carried = content_print(forever_string.as_deref(), &impacts);
+            let carried = content_print(file.forever_string.as_deref(), &file.impacts);
             if entry.content_print.as_deref() != Some(carried.as_str()) {
                 entry.content_print = Some(carried);
                 entry.content_changed_at = Some(now);
@@ -1699,7 +1822,7 @@ pub async fn sync_forever_at_root(
         }
         let saved_at = game.saved_vars.iter().filter_map(|f| file_stamp(f)).map(|(mtime, _)| mtime).max();
         entry.reload_for_prices = match (entry.content_changed_at, saved_at) {
-            (Some(changed), Some(saved)) => changed > saved && forever_string.is_some(),
+            (Some(changed), Some(saved)) => changed > saved && file.forever_string.is_some(),
             _ => false,
         };
         // BUY 2.0: this account's WoW: Forever lists, priced in this install's market, as Runs.lua
@@ -1714,6 +1837,9 @@ pub async fn sync_forever_at_root(
                 logger.error(&format!("forever runs for {}: {e}", game.folder));
             }
         }
+        if !others.is_empty() {
+            pending.push(OthersDue { key, folder: game.folder.clone(), markets: others, format, written: beside, file });
+        }
     }
 
     state.games = games
@@ -1727,7 +1853,137 @@ pub async fn sync_forever_at_root(
     if let Err(e) = state.save_to(state_path) {
         logger.error(&format!("forever state not saved: {e}"));
     }
+    refresh_others(client, base, store, pending, &token, logger, now).await;
     state
+}
+
+/// What an install's `AppData.lua` is written from, but the other markets' prices.
+struct ForeverFile {
+    dir: std::path::PathBuf,
+    interface: i64,
+    forever_string: Option<String>,
+    uploads: bool,
+    impacts: Vec<ScanImpact>,
+    transfers: Vec<crate::savedvars::TransferLot>,
+    open_lots: Vec<crate::open_lots::OpenLot>,
+}
+
+impl ForeverFile {
+    fn write(&self, others: &crate::luafile::OtherMarkets, now: i64) -> std::io::Result<()> {
+        crate::luafile::write_forever_app_data(
+            &self.dir,
+            self.interface,
+            self.forever_string.as_deref(),
+            others,
+            self.uploads,
+            &self.impacts,
+            &self.transfers,
+            &self.open_lots,
+            now,
+        )
+    }
+}
+
+/// An install whose other markets may be due, and what its file was written with this tick.
+struct OthersDue {
+    key: String,
+    folder: String,
+    markets: Vec<String>,
+    format: u16,
+    written: crate::luafile::OtherMarkets,
+    file: ForeverFile,
+}
+
+/// Install and market → when its prices were last asked for beside another's, answered or not.
+fn others_asked() -> &'static std::sync::Mutex<std::collections::HashMap<String, i64>> {
+    static ASKED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> = std::sync::OnceLock::new();
+    ASKED.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// The other auction houses' prices that are due, after every install has its file and the state is
+/// saved: the next /reload's tick waits for this one, so a slow site gets OTHER_MARKETS_BUDGET and
+/// no more, and is left alone for OTHER_MARKETS_RETRY_SECS after an ask that brought nothing. An
+/// install's file is written again only when that changed what it holds.
+async fn refresh_others(
+    client: &reqwest::Client,
+    base: &str,
+    store: &std::sync::Mutex<std::collections::HashMap<String, KeptCrowd>>,
+    pending: Vec<OthersDue>,
+    token: &str,
+    logger: &crate::logging::Logger,
+    now: i64,
+) {
+    let end = tokio::time::Instant::now() + OTHER_MARKETS_BUDGET;
+    let within = |at: Option<i64>, secs: i64| at.is_some_and(|at| (0..secs).contains(&(now - at)));
+    for due in pending {
+        for slug in &due.markets {
+            let kept = kept_key(&due.key, slug);
+            let crowd_before = store.lock().unwrap_or_else(|p| p.into_inner()).get(&kept).cloned();
+            let asked = others_asked().lock().unwrap_or_else(|p| p.into_inner()).get(&kept).copied();
+            if within(crowd_before.as_ref().map(|k| k.checked_at), OTHER_MARKETS_EVERY_SECS) || within(asked, OTHER_MARKETS_RETRY_SECS) {
+                continue;
+            }
+            others_asked().lock().unwrap_or_else(|p| p.into_inner()).insert(kept.clone(), now);
+            let gear_before = kept_gear_store().lock().unwrap_or_else(|p| p.into_inner()).get(&kept).cloned();
+            let ask = async {
+                let crowd = refresh_crowd_at(client, base, store, &kept, slug, due.format, logger, now).await;
+                if crowd.is_some() && !token.is_empty() {
+                    refresh_gear_at(client, base, kept_gear_store(), &kept, slug, token, logger, now).await;
+                }
+            };
+            if tokio::time::timeout_at(end, ask).await.is_err() {
+                logger.error(&format!("forever prices {slug}: no answer in time, the last ones are kept"));
+                // An ask cut short holds what it was to replace: back where it was.
+                if let Some(k) = crowd_before {
+                    store.lock().unwrap_or_else(|p| p.into_inner()).entry(kept.clone()).or_insert(k);
+                }
+                if let Some(k) = gear_before {
+                    kept_gear_store().lock().unwrap_or_else(|p| p.into_inner()).entry(kept).or_insert(k);
+                }
+            }
+        }
+        let prices = kept_strings(store, &due.key, &due.markets, due.format, token, logger, now);
+        if prices != due.written.prices {
+            let others = crate::luafile::OtherMarkets { prices, ..due.written };
+            if let Err(e) = due.file.write(&others, now) {
+                logger.error(&format!("forever prices for {}: could not write the other markets' ({e})", due.folder));
+            }
+        }
+    }
+}
+
+/// After a start of the app nothing is kept in memory, and the file the game may read any moment
+/// holds the prices this is about to write without: they are read back from it, for the markets
+/// still wanted, until the site has answered for each. Their gear lists are not (they belong to an
+/// account, which may have changed meanwhile).
+fn read_back(
+    store: &std::sync::Mutex<std::collections::HashMap<String, KeptCrowd>>,
+    install: &str,
+    file: &Path,
+    markets: &[&str],
+    format: u16,
+) {
+    let any_kept = store.lock().unwrap_or_else(|p| p.into_inner()).keys().any(|k| k.split_once('\n').is_some_and(|(i, _)| i == install));
+    if any_kept || markets.is_empty() {
+        return;
+    }
+    let Ok(source) = std::fs::read_to_string(file) else { return };
+    let Ok(lua) = Lua::new_with(StdLib::NONE, LuaOptions::default()) else { return };
+    if lua.load(source).exec().is_err() {
+        return;
+    }
+    let Ok(Value::Table(data)) = lua.globals().get::<Value>("GoldCap_AppData") else { return };
+    let mut strings: Vec<String> = crate::savedvars::opt_string(&data, "foreverString").into_iter().collect();
+    if let Ok(Value::Table(others)) = data.get::<Value>("foreverOthers") {
+        strings.extend(others.sequence_values::<String>().flatten());
+    }
+    for text in strings {
+        let body = text.split_once(";G:").map_or(text.as_str(), |(crowd, _)| crowd);
+        let Some(slug) = body.split(';').nth(1).filter(|s| markets.contains(s)) else { continue };
+        let Ok(summary) = summarize_gcf1(body, slug) else { continue };
+        let kept = KeptCrowd { slug: slug.to_string(), format, body: body.to_string(), etag: None, summary, checked_at: 0 };
+        store.lock().unwrap_or_else(|p| p.into_inner()).insert(kept_key(install, slug), kept);
+    }
 }
 
 #[cfg(test)]
@@ -3140,15 +3396,202 @@ pub(crate) mod tests {
         fn restart(&self) {
             unanswered().lock().unwrap().remove(&self.install_key());
             self.store.lock().unwrap().clear();
-            kept_gear_store().lock().unwrap().remove(&self.install_key());
+            keep_only(kept_gear_store(), &self.install_key(), &[]);
+            keep_only(others_asked(), &self.install_key(), &[]);
         }
     }
 
     impl Drop for Market {
         fn drop(&mut self) {
-            kept_gear_store().lock().unwrap_or_else(|p| p.into_inner()).remove(&self.install_key());
+            keep_only(kept_gear_store(), &self.install_key(), &[]);
             std::fs::remove_dir_all(&self.root).ok();
         }
+    }
+
+    /// The installed addon looks through several markets' prices (`## X-GoldCap-Markets: 1`).
+    fn reads_other_markets(m: &Market) {
+        let addon = m.root.join("_classic_beta_/Interface/AddOns/GoldCap");
+        std::fs::create_dir_all(&addon).unwrap();
+        std::fs::write(addon.join("GoldCap_Camelot.toc"), "## Interface: 16001\n## X-GoldCap-Markets: 1\n").unwrap();
+    }
+    fn accepted(slug: &str) -> String {
+        answer("200 OK", &format!(r#"{{"status":"accepted","market":"{slug}","items":1,"dropped":0}}"#))
+    }
+    const CROWD_H: &str = "GET /v1/forever/addon-data?market=eu-h ";
+    const CROWD_A: &str = "GET /v1/forever/addon-data?market=eu-a ";
+    const AT: i64 = 1_790_464_249;
+    fn prices_asked(seen: &[String]) -> Vec<&str> {
+        seen.iter().filter_map(|l| l.strip_prefix("GET /v1/forever/addon-data?market=")).map(|l| l.split(' ').next().unwrap()).collect()
+    }
+    fn others(lua: &str) -> String {
+        lua.split("foreverOthers = { ").nth(1).map(|t| t.split(" }").next().unwrap().to_string()).unwrap_or_default()
+    }
+
+    // majos3, 27.12.2026: a Horde and an Alliance character, and after every change of side no
+    // prices in the game until a scan and two /reloads: the file held the last one scanned alone.
+    #[tokio::test]
+    async fn a_player_of_two_auction_houses_gets_the_prices_of_both() {
+        let m = Market::new("markets-both", &horde_fold(AT, "Horde"), "tok");
+        reads_other_markets(&m);
+        let (_, seen) = m.tick(vec![(SCAN, accepted("eu-h")), (CROWD_H, crowd_found("eu-h"))]).await;
+        assert_eq!(prices_asked(&seen), ["eu-h"]);
+        assert!(!m.app_data().contains("foreverOthers"), "{}", m.app_data());
+
+        // The Alliance character scanned and typed /reload: its prices come, the Horde's stay, and
+        // those are not asked for again so soon.
+        m.rewrite(&horde_fold(AT + 100, "Alliance"));
+        let (state, seen) = m.tick(vec![(SCAN, accepted("eu-a")), (CROWD_A, crowd_found("eu-a")), (CROWD_H, crowd_found("eu-h"))]).await;
+        assert_eq!(state.installs[&m.install_key()].market.as_deref(), Some("eu-a"));
+        assert_eq!(prices_asked(&seen), ["eu-a"]);
+        let lua = m.app_data();
+        assert!(lua.contains(&format!("foreverString = '{}'", crowd_body("eu-a"))), "{lua}");
+        assert_eq!(others(&lua), format!("'{}'", crowd_body("eu-h")));
+
+        // A /reload between two scheduled syncs asks only for the last one scanned, a scheduled
+        // sync for both.
+        let routes = || vec![(CROWD_A, crowd_found("eu-a")), (CROWD_H, crowd_found("eu-h"))];
+        let (_, seen) = m.tick_at(NOW_MARKET + 300, routes()).await;
+        assert_eq!(prices_asked(&seen), ["eu-a"]);
+        let (_, seen) = m.tick_at(NOW_MARKET + 1800, routes()).await;
+        assert_eq!(prices_asked(&seen), ["eu-a", "eu-h"]);
+        assert_eq!(others(&m.app_data()), format!("'{}'", crowd_body("eu-h")));
+    }
+
+    #[tokio::test]
+    async fn the_other_prices_come_after_a_restart_and_a_failure_costs_only_them() {
+        let m = Market::new("markets-restart", &horde_fold(AT, "Horde"), "tok");
+        reads_other_markets(&m);
+        m.tick(vec![(SCAN, accepted("eu-h")), (CROWD_H, crowd_found("eu-h"))]).await;
+        m.rewrite(&horde_fold(AT + 100, "Alliance"));
+        m.tick(vec![(SCAN, accepted("eu-a")), (CROWD_A, crowd_found("eu-a"))]).await;
+
+        // The app starts while the site has no answer: what the file held is still in it.
+        m.restart();
+        let down = || answer("503 Service Unavailable", "{}");
+        let (_, seen) = m.tick(vec![(CROWD_A, down()), (CROWD_H, down())]).await;
+        assert_eq!(prices_asked(&seen), ["eu-a", "eu-h"]);
+        let lua = m.app_data();
+        assert!(lua.contains(&format!("foreverString = '{}'", crowd_body("eu-a"))), "{lua}");
+        assert_eq!(others(&lua), format!("'{}'", crowd_body("eu-h")));
+
+        // Nothing to read back either: only the last one's, and the other is asked for again, but
+        // not on every /reload.
+        m.restart();
+        std::fs::remove_file(m.root.join("_classic_beta_/Interface/AddOns/GoldCap_AppData/AppData.lua")).unwrap();
+        m.tick(vec![(CROWD_A, crowd_found("eu-a")), (CROWD_H, down())]).await;
+        assert!(!m.app_data().contains("foreverOthers"), "{}", m.app_data());
+        let routes = || vec![(CROWD_A, crowd_found("eu-a")), (CROWD_H, crowd_found("eu-h"))];
+        let (_, seen) = m.tick_at(NOW_MARKET + 60, routes()).await;
+        assert_eq!(prices_asked(&seen), ["eu-a"]);
+        m.tick_at(NOW_MARKET + 300, routes()).await;
+        assert_eq!(others(&m.app_data()), format!("'{}'", crowd_body("eu-h")));
+        // Kept: a site that cannot answer for it later changes nothing in the file.
+        m.tick_at(NOW_MARKET + 2400, vec![(CROWD_A, crowd_found("eu-a")), (CROWD_H, down())]).await;
+        assert_eq!(others(&m.app_data()), format!("'{}'", crowd_body("eu-h")));
+    }
+
+    // The app was closed while the player scanned the other side: the file's own first string is
+    // the other market's now.
+    #[tokio::test]
+    async fn the_last_ones_prices_are_read_back_as_the_others() {
+        let m = Market::new("markets-read-back", &horde_fold(AT, "Horde"), "tok");
+        reads_other_markets(&m);
+        let gear: &str = "GET /v1/companion/forever-gear?market=eu-h ";
+        m.tick(vec![(SCAN, accepted("eu-h")), (CROWD_H, crowd_found("eu-h")), (gear, crowd_answer("G:95=100=3,11=5=4=5"))]).await;
+        assert!(m.app_data().contains(";G:95=100=3,11=5=4=5'"));
+        m.restart();
+        m.rewrite(&horde_fold(AT + 100, "Alliance"));
+        m.tick(vec![(SCAN, accepted("eu-a")), (CROWD_A, crowd_found("eu-a"))]).await;
+        assert_eq!(others(&m.app_data()), format!("'{}'", crowd_body("eu-h")), "without the list of an account that may have changed");
+    }
+
+    // A scan where nobody else shares: the site has no prices for it, and the addon must not ask
+    // for another scan to bring them.
+    #[tokio::test]
+    async fn the_file_says_when_the_last_scans_market_has_no_prices() {
+        let m = Market::new("markets-none", &horde_fold(AT, "Horde"), "tok");
+        reads_other_markets(&m);
+        m.tick(vec![(SCAN, accepted("eu-h")), (CROWD_H, crowd_found("eu-h"))]).await;
+        m.rewrite(&horde_fold(AT + 100, "Alliance"));
+        m.tick(vec![(SCAN, accepted("eu-a")), (CROWD_A, answer("404 Not Found", "no_data"))]).await;
+        let lua = m.app_data();
+        assert!(!lua.contains("foreverString") && lua.contains("foreverNone = { realm = 'R', faction = 'Alliance' }"), "{lua}");
+        // A scan still waiting to be sent says nothing of the kind.
+        m.rewrite(&horde_fold(AT + 200, "Alliance"));
+        m.tick(vec![(SCAN, answer("503 Service Unavailable", "{}")), (CROWD_A, answer("404 Not Found", "no_data"))]).await;
+        assert!(!m.app_data().contains("foreverNone"), "{}", m.app_data());
+    }
+
+    #[tokio::test]
+    async fn an_addon_that_does_not_look_through_them_gets_one_market_as_before() {
+        let m = Market::new("markets-old-addon", &horde_fold(AT, "Horde"), "tok");
+        m.tick(vec![(SCAN, accepted("eu-h")), (CROWD_H, crowd_found("eu-h"))]).await;
+        m.rewrite(&horde_fold(AT + 100, "Alliance"));
+        let routes = || vec![(SCAN, accepted("eu-a")), (CROWD_A, crowd_found("eu-a")), (CROWD_H, crowd_found("eu-h"))];
+        m.tick(routes()).await;
+        let (_, seen) = m.tick_at(NOW_MARKET + 1800, routes()).await;
+        assert_eq!(prices_asked(&seen), ["eu-a"]);
+        assert!(!m.app_data().contains("foreverOthers"));
+    }
+
+    #[tokio::test]
+    async fn an_unpaired_player_gets_both_too() {
+        let m = Market::new("markets-unpaired", &horde_fold(AT, "Horde"), "");
+        reads_other_markets(&m);
+        m.tick(vec![(LOOKUP, market_found("eu-h")), (CROWD_H, crowd_found("eu-h"))]).await;
+        m.rewrite(&horde_fold(AT + 100, "Alliance"));
+        m.tick(vec![(LOOKUP, market_found("eu-a")), (CROWD_A, crowd_found("eu-a"))]).await;
+        assert_eq!(others(&m.app_data()), format!("'{}'", crowd_body("eu-h")));
+    }
+
+    // The market a Companion from before this remembered: kept as the other one, not lost to the
+    // first scan of the other side after the update.
+    #[tokio::test]
+    async fn the_market_known_before_the_update_is_kept() {
+        let m = Market::new("markets-update", &horde_fold(AT, "Horde"), "tok");
+        reads_other_markets(&m);
+        m.tick(vec![(SCAN, accepted("eu-h")), (CROWD_H, crowd_found("eu-h"))]).await;
+        let path = m.root.join("s.json");
+        let mut saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let install = m.install_key();
+        assert!(saved["installs"][install.as_str()].as_object_mut().unwrap().remove("markets").is_some());
+        std::fs::write(&path, saved.to_string()).unwrap();
+        m.rewrite(&horde_fold(AT + 100, "Alliance"));
+        m.tick(vec![(SCAN, accepted("eu-a")), (CROWD_A, crowd_found("eu-a")), (CROWD_H, crowd_found("eu-h"))]).await;
+        assert_eq!(others(&m.app_data()), format!("'{}'", crowd_body("eu-h")));
+    }
+
+    #[tokio::test]
+    async fn each_market_of_a_pro_account_carries_its_own_gear_list() {
+        const GEAR_H: &str = "GET /v1/companion/forever-gear?market=eu-h ";
+        const GEAR_A: &str = "GET /v1/companion/forever-gear?market=eu-a ";
+        let (gear_h, gear_a) = ("G:95=100=3,11=5=4=5", "G:95=100=3,22=7=6=7");
+        let m = Market::new("markets-gear", &horde_fold(AT, "Horde"), "tok");
+        reads_other_markets(&m);
+        m.tick(vec![(SCAN, accepted("eu-h")), (CROWD_H, crowd_found("eu-h")), (GEAR_H, crowd_answer(gear_h))]).await;
+        m.rewrite(&horde_fold(AT + 100, "Alliance"));
+        let (_, seen) = m.tick(vec![(SCAN, accepted("eu-a")), (CROWD_A, crowd_found("eu-a")), (GEAR_A, crowd_answer(gear_a))]).await;
+        assert!(!seen.iter().any(|l| l.starts_with(GEAR_H)), "{seen:?}");
+        let lua = m.app_data();
+        assert!(lua.contains(&format!("foreverString = '{};{gear_a}'", crowd_body("eu-a"))), "{lua}");
+        assert_eq!(others(&lua), format!("'{};{gear_h}'", crowd_body("eu-h")));
+    }
+
+    #[test]
+    fn the_last_three_markets_of_two_weeks_are_kept_newest_first() {
+        let day = 24 * 3600;
+        let mut s = InstallState { market: Some("d".into()), ..InstallState::default() };
+        for (slug, at) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
+            s.scanned(slug, at * day);
+        }
+        assert_eq!(s.other_markets(5 * day), ["c", "b"], "three with the one last scanned");
+        s.scanned("b", 5 * day);
+        s.scanned("b", 2 * day);
+        assert_eq!(s.other_markets(5 * day), ["b", "c"], "an older scan takes nothing back");
+        assert_eq!(s.other_markets(3 * day + MARKET_KEEP_SECS), ["b", "c"]);
+        assert_eq!(s.other_markets(3 * day + MARKET_KEEP_SECS + 1), ["b"]);
+        s.market = None;
+        assert_eq!(s.other_markets(5 * day), ["b", "d", "c"], "no last one known: three of them");
     }
 
     fn asked(seen: &[String]) -> Vec<&String> {
@@ -3680,7 +4123,7 @@ pub(crate) mod tests {
         let (_, seen) = m.tick_at(late, vec![(CROWD, answer("503 Service Unavailable", "{}")), (GEAR, gear_found(GEAR_BODY))]).await;
         assert!(gear_asked(&seen).is_empty(), "{seen:?}");
         assert_eq!(m.app_data(), paired_app_data(None, late));
-        assert!(!kept_gear_store().lock().unwrap().contains_key(&m.install_key()));
+        assert!(!kept_gear_store().lock().unwrap().contains_key(&kept_key(&m.install_key(), "us-x-horde")));
     }
 
     fn gear_of(state: &ForeverState, m: &Market) -> Option<GearStatus> {
