@@ -4,6 +4,10 @@ Release notes for the desktop companion. Written for the person running it,
 not for the repository: what changed on screen, and what it means for your
 data.
 
+## 1.37.0 (unreleased)
+
+- WoW: Forever: if you play on more than one auction house, Horde and Alliance for example, the Companion now brings the prices of up to three of them: the ones you scanned in the last two weeks. Change character and its prices are there as you log in. It needs addon 0.71.0 or newer.
+
 ## 1.36.1 (2026-12-31)
 
 - WoW: Forever: with more than one copy of the game on your computer, the Companion now finds the one you play, not the first one it comes across. A second copy is common on a Steam Deck.

@@ -314,6 +314,8 @@ fn render_impacts(impacts: &[crate::forever::ScanImpact], written_at: i64) -> Op
 
 /// `GoldCap_AppData = { foreverString = '…', foreverUpload = true, foreverBlackwaterUpload = true, foreverImpact = { … }, writtenAt = … }`:
 /// `foreverString` — every player's prices for this install's market (GCF1), when kept;
+/// `foreverOthers` — the same for the player's other auction houses, newest scanned first, when
+/// there are any: the addon takes the one its character stands in;
 /// `foreverUpload` — this companion is paired and sends this install's scans (the addon says
 /// "shared on your next /reload" only then); `foreverBlackwaterUpload`: it sends the Blackwater
 /// scan too, and an addon must not promise that without this mark, because an older companion
@@ -324,6 +326,7 @@ fn render_impacts(impacts: &[crate::forever::ScanImpact], written_at: i64) -> Op
 /// written here.
 pub fn render_forever_app_data_lua(
     forever_string: Option<&str>,
+    others: &[String],
     uploads: bool,
     impacts: &[crate::forever::ScanImpact],
     transfers: &[TransferLot],
@@ -333,6 +336,10 @@ pub fn render_forever_app_data_lua(
     let mut fields = Vec::new();
     if let Some(s) = forever_string {
         fields.push(format!("foreverString = '{}'", escape_lua_string(s)));
+    }
+    if !others.is_empty() {
+        let list: Vec<String> = others.iter().map(|s| format!("'{}'", escape_lua_string(s))).collect();
+        fields.push(format!("foreverOthers = {{ {} }}", list.join(", ")));
     }
     if uploads {
         fields.push("foreverUpload = true".to_string());
@@ -353,6 +360,7 @@ pub fn write_forever_app_data(
     dir: &Path,
     interface: i64,
     forever_string: Option<&str>,
+    others: &[String],
     uploads: bool,
     impacts: &[crate::forever::ScanImpact],
     transfers: &[TransferLot],
@@ -367,7 +375,7 @@ pub fn write_forever_app_data(
     }
     write_atomic(
         &dir.join(LUA_FILE_NAME),
-        &render_forever_app_data_lua(forever_string, uploads, impacts, transfers, open_lots, written_at),
+        &render_forever_app_data_lua(forever_string, others, uploads, impacts, transfers, open_lots, written_at),
     )
 }
 
@@ -406,6 +414,18 @@ mod tests {
         assert_eq!(
             escape_lua_string("plain-GCS1;eu:dentarg=1,2.3"),
             "plain-GCS1;eu:dentarg=1,2.3"
+        );
+    }
+
+    #[test]
+    fn the_other_markets_prices_are_a_list_of_strings() {
+        assert_eq!(
+            render_forever_app_data_lua(Some("GCF1;a"), &["GCF1;b;Zul'jin".into(), "GCF1;c".into()], false, &[], &[], &[], 5),
+            "GoldCap_AppData = { foreverString = 'GCF1;a', foreverOthers = { 'GCF1;b;Zul\\'jin', 'GCF1;c' }, writtenAt = 5 }\n"
+        );
+        assert_eq!(
+            render_forever_app_data_lua(None, &["GCF1;b".into()], false, &[], &[], &[], 5),
+            "GoldCap_AppData = { foreverOthers = { 'GCF1;b' }, writtenAt = 5 }\n"
         );
     }
 
@@ -632,7 +652,7 @@ mod tests {
     #[test]
     fn a_forever_install_gets_its_own_toc_and_nothing_retail() {
         let dir = temp_dir("forever-appdata");
-        write_forever_app_data(&dir, 16001, Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), true, &[], &[], &[], 1790000000).unwrap();
+        write_forever_app_data(&dir, 16001, Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), &[], true, &[], &[], &[], 1790000000).unwrap();
         let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, vec!["AppData.lua".to_string(), FOREVER_TOC_FILE_NAME.to_string()]);
@@ -646,11 +666,11 @@ mod tests {
 
     #[test]
     fn a_forever_install_without_prices_or_pairing_still_says_the_companion_is_there() {
-        assert_eq!(render_forever_app_data_lua(None, false, &[], &[], &[], 5), "GoldCap_AppData = { writtenAt = 5 }\n");
-        assert_eq!(render_forever_app_data_lua(None, true, &[], &[], &[], 5), "GoldCap_AppData = { foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = 5 }\n");
+        assert_eq!(render_forever_app_data_lua(None, &[], false, &[], &[], &[], 5), "GoldCap_AppData = { writtenAt = 5 }\n");
+        assert_eq!(render_forever_app_data_lua(None, &[], true, &[], &[], &[], 5), "GoldCap_AppData = { foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = 5 }\n");
         // A realm with a quote survives the Lua string.
         assert_eq!(
-            render_forever_app_data_lua(Some("GCF1;s;90;Zul'jin;-;1;I:1=2=2===3=1=0"), false, &[], &[], &[], 5),
+            render_forever_app_data_lua(Some("GCF1;s;90;Zul'jin;-;1;I:1=2=2===3=1=0"), &[], false, &[], &[], &[], 5),
             "GoldCap_AppData = { foreverString = 'GCF1;s;90;Zul\\'jin;-;1;I:1=2=2===3=1=0', writtenAt = 5 }\n"
         );
     }
@@ -666,7 +686,7 @@ mod tests {
         let newer = impact(1790464249, now - 60, 412, 38, false, "Zul'jin", None);
         // Input order does not matter: the newest send is first.
         assert_eq!(
-            render_forever_app_data_lua(None, true, &[older.clone(), newer.clone()], &[], &[], now),
+            render_forever_app_data_lua(None, &[], true, &[older.clone(), newer.clone()], &[], &[], now),
             format!("GoldCap_AppData = {{ foreverUpload = true, foreverBlackwaterUpload = true, foreverImpact = {{ \
 {{ at = 1790464249, updated = 412, onlyYours = 38, realm = 'Zul\\'jin' }}, \
 {{ at = 1790461000, updated = 2210, onlyYours = 2210, first = true, realm = 'Classic Beta PvE 2', faction = 'Horde' }} }}, writtenAt = {now} }}\n")
@@ -679,19 +699,19 @@ mod tests {
         let stale = impact(1, now - crate::forever::CROWD_MAX_AGE_SECS - 1, 5, 1, false, "R", None);
         let edge = impact(2, now - crate::forever::CROWD_MAX_AGE_SECS, 5, 1, false, "R", None);
         // Only stale ones: no `foreverImpact` is written.
-        assert_eq!(render_forever_app_data_lua(None, true, std::slice::from_ref(&stale), &[], &[], now), format!("GoldCap_AppData = {{ foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = {now} }}\n"));
-        let lua = render_forever_app_data_lua(None, false, &[stale, edge], &[], &[], now);
+        assert_eq!(render_forever_app_data_lua(None, &[], true, std::slice::from_ref(&stale), &[], &[], now), format!("GoldCap_AppData = {{ foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = {now} }}\n"));
+        let lua = render_forever_app_data_lua(None, &[], false, &[stale, edge], &[], &[], now);
         assert_eq!(lua.matches("{ at = ").count(), 1);
         assert!(lua.contains("at = 2,"));
         let many: Vec<_> = (0..6).map(|i| impact(100 + i, now - 10 * (i + 1), 5, 1, false, "R", None)).collect();
-        let lua = render_forever_app_data_lua(None, false, &many, &[], &[], now);
+        let lua = render_forever_app_data_lua(None, &[], false, &many, &[], &[], now);
         assert_eq!(lua.matches("{ at = ").count(), 4);
         assert!(lua.contains("at = 100,") && lua.contains("at = 103,") && !lua.contains("at = 104,"));
     }
 
     #[test]
     fn with_no_scan_impact_the_forever_bytes_are_unchanged() {
-        assert_eq!(render_forever_app_data_lua(Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), true, &[], &[], &[], 9), "GoldCap_AppData = { foreverString = 'GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0', foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = 9 }\n");
+        assert_eq!(render_forever_app_data_lua(Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), &[], true, &[], &[], &[], 9), "GoldCap_AppData = { foreverString = 'GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0', foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = 9 }\n");
     }
 
     #[test]
@@ -743,9 +763,9 @@ acquiredAt = 1796000000, source = 'sniper', at = 1796661574 } }";
                 render_app_data_lua("GCS1;eu;x;1;I:1=2", Some("GCM1;eu;1;I:1=2"), nothing, &[], NOW),
                 format!("GoldCap_AppData = {{ importString = 'GCS1;eu;x;1;I:1=2', regionString = 'GCM1;eu;1;I:1=2', writtenAt = {NOW} }}\n")
             );
-            assert_eq!(render_forever_app_data_lua(None, false, &[], nothing, &[], NOW), format!("GoldCap_AppData = {{ writtenAt = {NOW} }}\n"));
+            assert_eq!(render_forever_app_data_lua(None, &[], false, &[], nothing, &[], NOW), format!("GoldCap_AppData = {{ writtenAt = {NOW} }}\n"));
             assert_eq!(
-                render_forever_app_data_lua(Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), true, &[], nothing, &[], NOW),
+                render_forever_app_data_lua(Some("GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0"), &[], true, &[], nothing, &[], NOW),
                 format!("GoldCap_AppData = {{ foreverString = 'GCF1;s;90;R;Horde;1;I:1=2=2===3=1=0', foreverUpload = true, foreverBlackwaterUpload = true, writtenAt = {NOW} }}\n")
             );
         }
@@ -760,13 +780,13 @@ acquiredAt = 1796000000, source = 'sniper', at = 1796661574 } }";
         );
         let scan = impact(1796661000, NOW - 60, 412, 38, false, "R", None);
         assert_eq!(
-            render_forever_app_data_lua(Some("GCF1;s"), true, &[scan], &one, &[], NOW),
+            render_forever_app_data_lua(Some("GCF1;s"), &[], true, &[scan], &one, &[], NOW),
             format!("GoldCap_AppData = {{ foreverString = 'GCF1;s', foreverUpload = true, foreverBlackwaterUpload = true, foreverImpact = {{ {{ at = 1796661000, updated = 412, onlyYours = 38, realm = 'R' }} }}, {ONE_LOT}, writtenAt = {NOW} }}\n")
         );
         // Without a name the key is left out, and nothing else moves.
         let nameless = TransferLot { item_name: None, ..one[0].clone() };
         assert_eq!(
-            render_forever_app_data_lua(None, false, &[], &[nameless], &[], NOW),
+            render_forever_app_data_lua(None, &[], false, &[], &[nameless], &[], NOW),
             format!("GoldCap_AppData = {{ {}, writtenAt = {NOW} }}\n", ONE_LOT.replace("itemName = 'Goldclover Leaf', ", ""))
         );
     }
@@ -781,7 +801,7 @@ acquiredAt = 1796000000, source = 'sniper', at = 1796661574 } }";
             item_name: Some("It's \"quoted\"\r".into()),
             ..lot("unused", NOW - 60)
         };
-        let text = render_forever_app_data_lua(None, false, &[], std::slice::from_ref(&odd), &[], NOW);
+        let text = render_forever_app_data_lua(None, &[], false, &[], std::slice::from_ref(&odd), &[], NOW);
         let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::default()).unwrap();
         lua.load(&text).exec().unwrap();
         let data: mlua::Table = lua.globals().get("GoldCap_AppData").unwrap();
@@ -847,10 +867,10 @@ c = 'Zul\\'jin-Tarren Mill', r = 'eu', i = 210796, o = 20, t = 123456, at = 1765
         );
         assert_eq!(render_app_data_lua("GCS1;eu;x;1;I:1=2", None, &[], &[], 7), "GoldCap_AppData = { importString = 'GCS1;eu;x;1;I:1=2', writtenAt = 7 }\n");
         assert_eq!(
-            render_forever_app_data_lua(Some("GCF1;s"), true, &[], &one, &[], NOW),
+            render_forever_app_data_lua(Some("GCF1;s"), &[], true, &[], &one, &[], NOW),
             format!("GoldCap_AppData = {{ foreverString = 'GCF1;s', foreverUpload = true, foreverBlackwaterUpload = true, {ONE_LOT}, writtenAt = {NOW} }}\n")
         );
-        assert_eq!(render_forever_app_data_lua(None, false, &[], &[], &[], 5), "GoldCap_AppData = { writtenAt = 5 }\n");
+        assert_eq!(render_forever_app_data_lua(None, &[], false, &[], &[], &[], 5), "GoldCap_AppData = { writtenAt = 5 }\n");
     }
 
     #[test]
@@ -862,7 +882,7 @@ c = 'Zul\\'jin-Tarren Mill', r = 'eu', i = 210796, o = 20, t = 123456, at = 1765
             format!("GoldCap_AppData = {{ importString = 'GCS1;eu;x;1;I:1=2', {ONE_LOT}, {ONE_OPEN_LOT}, writtenAt = {NOW} }}\n")
         );
         assert_eq!(
-            render_forever_app_data_lua(None, true, &[], &[], &open, NOW),
+            render_forever_app_data_lua(None, &[], true, &[], &[], &open, NOW),
             format!("GoldCap_AppData = {{ foreverUpload = true, foreverBlackwaterUpload = true, {ONE_OPEN_LOT}, writtenAt = {NOW} }}\n")
         );
         let two = [open[0].clone(), crate::open_lots::OpenLot { keys: vec!["a".into()], item_id: 5, bought_at: 1765300000, ..open[0].clone() }];
@@ -876,7 +896,7 @@ c = 'Zul\\'jin-Tarren Mill', r = 'eu', i = 210796, o = 20, t = 123456, at = 1765
         // From the wire: a JSON \u0001 in a key and a quote in a name, through serde, the renderer and Lua.
         let body = crate::open_lots::tests::body("forever", &[crate::open_lots::tests::ONE_LOT_JSON]);
         let lots = crate::open_lots::parse(&body, crate::open_lots::Game::Forever).unwrap();
-        let text = render_forever_app_data_lua(None, false, &[], &[], &lots, NOW);
+        let text = render_forever_app_data_lua(None, &[], false, &[], &[], &lots, NOW);
         let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::default()).unwrap();
         lua.load(&text).exec().unwrap();
         let data: mlua::Table = lua.globals().get("GoldCap_AppData").unwrap();
